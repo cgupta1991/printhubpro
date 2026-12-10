@@ -59,8 +59,8 @@ namespace AutoPrintAgent
         public const string APP_VERSION = "v3.7.0";
         public const string CHANNEL = "STABLE";
         public const int BRIDGE_PORT = 41999;
-        public const string DEFAULT_API_URL = "https://prithub.growwia.com";
-        public const string DEFAULT_WEB_URL = "https://prithub.growwia.com";
+        public const string DEFAULT_API_URL = "https://printhub.growwia.com";
+        public const string DEFAULT_WEB_URL = "https://printhub.growwia.com";
 
         public static string GetAppDir()
         {
@@ -108,10 +108,32 @@ namespace AutoPrintAgent
                     Dictionary<string, object> map = js.Deserialize<Dictionary<string, object>>(json);
                     if (map != null)
                     {
+                        bool migrated = false;
                         if (map.ContainsKey("shopCode") && map["shopCode"] != null) cfg.shopCode = map["shopCode"].ToString().Trim().ToUpperInvariant();
-                        if (map.ContainsKey("apiUrl") && map["apiUrl"] != null && !string.IsNullOrEmpty(map["apiUrl"].ToString().Trim())) cfg.apiUrl = map["apiUrl"].ToString().Trim().TrimEnd('/');
-                        if (map.ContainsKey("webUrl") && map["webUrl"] != null && !string.IsNullOrEmpty(map["webUrl"].ToString().Trim())) cfg.webUrl = map["webUrl"].ToString().Trim().TrimEnd('/');
+                        if (map.ContainsKey("apiUrl") && map["apiUrl"] != null && !string.IsNullOrEmpty(map["apiUrl"].ToString().Trim()))
+                        {
+                            string loadedApi = map["apiUrl"].ToString().Trim().TrimEnd('/');
+                            if (string.Equals(loadedApi, "https://prithub.growwia.com", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(loadedApi, "http://prithub.growwia.com", StringComparison.OrdinalIgnoreCase))
+                            {
+                                loadedApi = DEFAULT_API_URL;
+                                migrated = true;
+                            }
+                            cfg.apiUrl = loadedApi;
+                        }
+                        if (map.ContainsKey("webUrl") && map["webUrl"] != null && !string.IsNullOrEmpty(map["webUrl"].ToString().Trim()))
+                        {
+                            string loadedWeb = map["webUrl"].ToString().Trim().TrimEnd('/');
+                            if (string.Equals(loadedWeb, "https://prithub.growwia.com", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(loadedWeb, "http://prithub.growwia.com", StringComparison.OrdinalIgnoreCase))
+                            {
+                                loadedWeb = DEFAULT_WEB_URL;
+                                migrated = true;
+                            }
+                            cfg.webUrl = loadedWeb;
+                        }
                         if (map.ContainsKey("autoCheckUpdates")) cfg.autoCheckUpdates = Convert.ToBoolean(map["autoCheckUpdates"]);
+                        if (migrated) SaveConfig(cfg);
                     }
                 }
                 else
@@ -330,9 +352,16 @@ namespace AutoPrintAgent
         {
             this.cfg = AppStorage.LoadConfig();
 
+            this.AutoScaleMode = AutoScaleMode.None;
+            float dpiScale = 1.0F;
+            try { using (Graphics g = this.CreateGraphics()) { dpiScale = Math.Max(1.0F, g.DpiX / 96.0F); } } catch { }
+            Rectangle wa = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 820);
+            int targetW = Math.Min(wa.Width - 24, Math.Max(800, (int)Math.Round(1240 * dpiScale)));
+            int targetH = Math.Min(wa.Height - 24, Math.Max(560, (int)Math.Round(800 * dpiScale)));
+
             this.Text = "PrintHub Pro — Print Agent " + AppStorage.APP_VERSION;
-            this.Size = new Size(1280, 820);
-            this.MinimumSize = new Size(960, 620);
+            this.Size = new Size(targetW, targetH);
+            this.MinimumSize = new Size(Math.Min(wa.Width - 24, (int)Math.Round(880 * dpiScale)), Math.Min(wa.Height - 24, (int)Math.Round(560 * dpiScale)));
             this.StartPosition = FormStartPosition.CenterScreen;
             this.FormBorderStyle = FormBorderStyle.None;
             this.BackColor = Color.FromArgb(24, 24, 31);
@@ -557,6 +586,9 @@ namespace AutoPrintAgent
         private void ShowServerSettingsDialog()
         {
             Form dlg = new Form();
+            dlg.SuspendLayout();
+            dlg.AutoScaleDimensions = new SizeF(96F, 96F);
+            dlg.AutoScaleMode = AutoScaleMode.Dpi;
             dlg.Text = "Server & Shop Settings (" + AppStorage.APP_VERSION + ")";
             dlg.Width = 460;
             dlg.Height = 270;
@@ -590,6 +622,8 @@ namespace AutoPrintAgent
                 }
             };
             dlg.Controls.AddRange(new Control[] { l1, tShop, l2, tApi, l3, tWeb, bSave });
+            dlg.ResumeLayout(false);
+            dlg.PerformLayout();
             dlg.ShowDialog(this);
         }
 
@@ -1125,11 +1159,33 @@ namespace AutoPrintAgent
         [DllImport("kernel32.dll")]
         private static extern bool AttachConsole(int dwProcessId);
 
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetProcessDpiAwarenessContext(IntPtr dpiFlag);
+
+        private static void EnableHighDpi()
+        {
+            try
+            {
+                if (SetProcessDpiAwarenessContext(new IntPtr(-4)) == IntPtr.Zero)
+                {
+                    SetProcessDPIAware();
+                }
+            }
+            catch
+            {
+                try { SetProcessDPIAware(); } catch { }
+            }
+        }
+
         private static Mutex appMutex;
 
         [STAThread]
         static void Main(string[] args)
         {
+            EnableHighDpi();
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)(3072 | 768 | 192);
             bool startTray = false;
             bool justUpdated = false;

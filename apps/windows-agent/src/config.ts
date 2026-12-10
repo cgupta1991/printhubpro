@@ -11,11 +11,11 @@ export class ConfigManager {
       try {
         const raw = fs.readFileSync(CONFIG_FILE, 'utf-8');
         return JSON.parse(raw);
-      } catch (_) {}
+      } catch (_) { }
     }
 
     return {
-      cloudUrl: process.env.CLOUD_URL || 'https://prithub.growwia.com/api/v1',
+      cloudUrl: process.env.CLOUD_URL || 'https://printhub.growwia.com/api/v1',
       machineName: os.hostname() || 'WINDOWS-PRINT-PC',
       pollIntervalMs: 5000,
     };

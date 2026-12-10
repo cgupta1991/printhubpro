@@ -25,8 +25,8 @@ namespace PrintHubSetup
     public class SetupWizardForm : Form
     {
         public const string SETUP_VERSION = "v3.7.0";
-        public const string DEFAULT_API_URL = "https://prithub.growwia.com";
-        public const string DEFAULT_WEB_URL = "https://prithub.growwia.com";
+        public const string DEFAULT_API_URL = "https://printhub.growwia.com";
+        public const string DEFAULT_WEB_URL = "https://printhub.growwia.com";
         public const string REG_UNINSTALL = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\PrintHubPro";
         public const string REG_RUN = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -63,6 +63,9 @@ namespace PrintHubSetup
 
         private void BuildUi()
         {
+            this.SuspendLayout();
+            this.AutoScaleDimensions = new SizeF(96F, 96F);
+            this.AutoScaleMode = AutoScaleMode.Dpi;
             this.Text = "PrintHub Pro Desktop Setup (" + SETUP_VERSION + ")";
             this.Size = new Size(640, 460);
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -168,6 +171,8 @@ namespace PrintHubSetup
             this.Controls.Add(container);
             this.Controls.Add(footerPanel);
             this.Controls.Add(sideBanner);
+            this.ResumeLayout(false);
+            this.PerformLayout();
         }
 
         private Button MakeBtn(string text, Color bg, Color fg, int x, int y, int w, int h)
@@ -294,9 +299,31 @@ namespace PrintHubSetup
         [DllImport("kernel32.dll")]
         private static extern bool AttachConsole(int dwProcessId);
 
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetProcessDpiAwarenessContext(IntPtr dpiFlag);
+
+        private static void EnableHighDpi()
+        {
+            try
+            {
+                if (SetProcessDpiAwarenessContext(new IntPtr(-4)) == IntPtr.Zero)
+                {
+                    SetProcessDPIAware();
+                }
+            }
+            catch
+            {
+                try { SetProcessDPIAware(); } catch { }
+            }
+        }
+
         [STAThread]
         static void Main(string[] args)
         {
+            EnableHighDpi();
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)(3072 | 768 | 192);
 
             if (args != null && args.Length > 0)
