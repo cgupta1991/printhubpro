@@ -202,8 +202,12 @@ router.get('/enterprise/hardware/diagnostics', authenticateToken, EnterpriseCont
 
 // Direct Windows Print Agent .exe Executable Download
 router.get('/downloads/agent-exe', (req, res) => {
-  const exePath = path.join(__dirname, '../../public/downloads/PrintAgent-Setup.exe');
-  if (fs.existsSync(exePath)) {
+  const exePath = [
+    path.join(__dirname, '../../public/downloads/PrintAgent-Setup.exe'),
+    path.join(__dirname, '../../../public/downloads/PrintAgent-Setup.exe'),
+    path.resolve(process.cwd(), 'public/downloads/PrintAgent-Setup.exe'),
+  ].find((p) => fs.existsSync(p));
+  if (exePath) {
     return res.download(exePath, 'PrintAgent-Setup.exe');
   }
   return res.status(404).json({ success: false, error: 'Agent exe installer not found' });

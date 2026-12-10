@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import fs from 'fs';
 import path from 'path';
 import { config } from './config';
 import apiRouter from './routes';
@@ -21,8 +22,14 @@ app.get('/downloads/PrintAgent-v3.6-Setup.exe', (req, res) => {
   res.redirect(302, '/downloads/PrintAgent-Setup.exe');
 });
 
-// Static Downloads directory (for Windows Print Agent .exe)
-app.use('/downloads', express.static(path.join(__dirname, '../public/downloads')));
+// Static Downloads directory (works in both src/ dev and dist/src/ production builds)
+const downloadsDir =
+  [
+    path.join(__dirname, '../public/downloads'),
+    path.join(__dirname, '../../public/downloads'),
+    path.resolve(process.cwd(), 'public/downloads'),
+  ].find((dir) => fs.existsSync(dir)) || path.resolve(process.cwd(), 'public/downloads');
+app.use('/downloads', express.static(downloadsDir));
 
 // Mount API routes
 app.use('/api/v1', apiRouter);
