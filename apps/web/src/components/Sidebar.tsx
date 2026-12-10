@@ -73,18 +73,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [collapsed, setCollapsed] = useState(false);
   const shopName = currentUser?.shopName || 'Chandan Cyber Cafe';
 
-  // 1. Primary Shop Panel Navigation
-  const shopPanelNav = [
-    { id: 'overview' as ViewType, label: 'Overview', icon: LayoutDashboard },
-    { id: 'payment' as ViewType, label: 'Payment Setup', icon: CreditCard },
-    { id: 'pricing' as ViewType, label: 'Set Price', icon: FileText },
-    { id: 'settings' as ViewType, label: 'Settings', icon: Settings },
-    { id: 'advance' as ViewType, label: 'Advance Feature', icon: Zap },
-    { id: 'language' as ViewType, label: 'Customer Language', icon: Globe },
-    { id: 'owner' as ViewType, label: 'Orders', icon: Printer, badge: 'Live', badgeColor: 'bg-emerald-500' },
-    { id: 'downloads' as ViewType, label: 'QR & Downloads', icon: Download },
-    { id: 'refer' as ViewType, label: 'Refer and Earn', icon: Gift, badge: '15% OFF', badgeColor: 'bg-amber-500' },
-    { id: 'review' as ViewType, label: 'Give A Review', icon: Star },
+  // 1. Grouped Cyber Cafe & Shop Navigation
+  const navSections: {
+    title: string;
+    items: { id: ViewType; label: string; icon: React.ComponentType<{ className?: string }>; badge?: string; badgeColor?: string }[];
+  }[] = [
+    {
+      title: lang === 'hi' ? 'ऑर्डर्स व बिलिंग' : 'Orders & Billing',
+      items: [
+        { id: 'overview', label: lang === 'hi' ? 'ओवरव्यू' : 'Overview', icon: LayoutDashboard },
+        { id: 'owner', label: lang === 'hi' ? 'लाइव ऑर्डर्स' : 'Orders', icon: Printer, badge: 'Live', badgeColor: 'bg-emerald-500' },
+        { id: 'pos', label: lang === 'hi' ? 'काउंटर POS बिलिंग' : 'Counter POS', icon: Calculator, badge: 'POS', badgeColor: 'bg-indigo-500' },
+        { id: 'crm', label: lang === 'hi' ? 'उधार खाता (Khata)' : 'Udhar Khata', icon: BookOpen },
+      ],
+    },
+    {
+      title: lang === 'hi' ? 'साइबर कैफे स्टूडियो' : 'Cyber Cafe Studios',
+      items: [
+        { id: 'photo-studio', label: lang === 'hi' ? 'पासपोर्ट फोटो लैब' : 'Passport Photo', icon: Camera, badge: '4×6', badgeColor: 'bg-pink-500' },
+        { id: 'pvc-card', label: lang === 'hi' ? 'PVC आधार / पैन कार्ड' : 'PVC Card Maker', icon: CreditCard, badge: 'CR-80', badgeColor: 'bg-teal-600' },
+        { id: 'sarkari-hub', label: lang === 'hi' ? 'सरकारी फॉर्म हब' : 'Sarkari Form Hub', icon: Landmark, badge: 'KB', badgeColor: 'bg-amber-600' },
+        { id: 'docs-studio', label: lang === 'hi' ? 'PDF व रिज़्यूमे टूल्स' : 'PDF & Docs Studio', icon: FileText },
+        { id: 'commercial', label: lang === 'hi' ? 'कार्ड व बिल बुक' : 'Card & Bill Book', icon: Palette },
+      ],
+    },
+    {
+      title: lang === 'hi' ? 'शॉप सेटअप व टूल्स' : 'Shop Setup & Hardware',
+      items: [
+        { id: 'payment', label: lang === 'hi' ? 'UPI पेमेंट सेटअप' : 'Payment Setup', icon: QrCode },
+        { id: 'pricing', label: lang === 'hi' ? 'रेट कार्ड सेट करें' : 'Set Price', icon: Sparkles },
+        { id: 'hardware', label: lang === 'hi' ? 'प्रिंटर व मुनाफा' : 'Hardware & Profit', icon: Gauge },
+        { id: 'advance', label: lang === 'hi' ? 'AI एडवांस फीचर' : 'Advance Feature', icon: Zap },
+        { id: 'language', label: lang === 'hi' ? 'ग्राहक भाषा' : 'Customer Language', icon: Globe },
+        { id: 'downloads', label: lang === 'hi' ? 'QR व PC सॉफ्टवेयर' : 'QR & Downloads', icon: Download },
+        { id: 'settings', label: lang === 'hi' ? 'शॉप सेटिंग्स' : 'Settings', icon: Settings },
+        { id: 'refer', label: lang === 'hi' ? 'रेफर एंड अर्न' : 'Refer and Earn', icon: Gift, badge: '15% OFF', badgeColor: 'bg-amber-500' },
+        { id: 'review', label: lang === 'hi' ? 'रिव्यू दें' : 'Give A Review', icon: Star },
+      ],
+    },
   ];
 
   return (
@@ -135,45 +161,51 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         {/* Navigation Menu List */}
-        <div className="flex-1 py-2 px-3 space-y-4 overflow-y-auto scrollbar-none">
-          {/* Section 1: Main Panel Items */}
-          <div className="space-y-1">
-            {shopPanelNav.map((item) => {
-              const Icon = item.icon;
-              const isActive = currentView === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => setCurrentView(item.id)}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition-all group ${
-                    isActive
-                      ? 'bg-purple-600 text-white font-extrabold shadow-md shadow-purple-600/30'
-                      : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
-                  }`}
-                  title={collapsed ? item.label : undefined}
-                >
-                  <div className="flex items-center space-x-2.5 min-w-0">
-                    <Icon
-                      className={`w-3.5 h-3.5 shrink-0 transition-transform group-hover:scale-110 ${
-                        isActive ? 'text-white' : 'text-slate-400 group-hover:text-white'
-                      }`}
-                    />
-                    {!collapsed && <span className="truncate">{item.label}</span>}
-                  </div>
+        <div className="flex-1 py-2 px-3 space-y-3 overflow-y-auto scrollbar-none">
+          {navSections.map((section) => (
+            <div key={section.title} className="space-y-1">
+              {!collapsed && (
+                <div className="px-3 pt-1.5 pb-0.5 text-[10px] font-black uppercase tracking-wider text-slate-500">
+                  {section.title}
+                </div>
+              )}
+              {section.items.map((item) => {
+                const Icon = item.icon;
+                const isActive = currentView === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => setCurrentView(item.id)}
+                    className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-semibold transition-all group ${
+                      isActive
+                        ? 'bg-purple-600 text-white font-extrabold shadow-md shadow-purple-600/30'
+                        : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+                    }`}
+                    title={collapsed ? item.label : undefined}
+                  >
+                    <div className="flex items-center space-x-2.5 min-w-0">
+                      <Icon
+                        className={`w-3.5 h-3.5 shrink-0 transition-transform group-hover:scale-110 ${
+                          isActive ? 'text-white' : 'text-slate-400 group-hover:text-white'
+                        }`}
+                      />
+                      {!collapsed && <span className="truncate">{item.label}</span>}
+                    </div>
 
-                  {!collapsed && item.badge && (
-                    <span
-                      className={`text-[9px] font-black px-1.5 py-0.2 rounded-full text-white ${
-                        item.badgeColor || 'bg-blue-500'
-                      }`}
-                    >
-                      {item.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+                    {!collapsed && item.badge && (
+                      <span
+                        className={`text-[9px] font-black px-1.5 py-0.5 rounded-full text-white shrink-0 ${
+                          item.badgeColor || 'bg-blue-500'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </div>
       </div>
 

@@ -138,6 +138,15 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
   const [dashColorPrinter, setDashColorPrinter] = useState<string>(() => {
     return localStorage.getItem('agent_dash_color_printer') || 'Epson EcoTank L8050 Series';
   });
+  const [dashDuplexPrinter, setDashDuplexPrinter] = useState<string>(() => {
+    return localStorage.getItem('agent_dash_duplex_printer') || 'Not using this';
+  });
+  const [dashA3Printer, setDashA3Printer] = useState<string>(() => {
+    return localStorage.getItem('agent_dash_a3_printer') || 'Not using this';
+  });
+  const [dashPhoto4x6Printer, setDashPhoto4x6Printer] = useState<string>(() => {
+    return localStorage.getItem('agent_dash_photo4x6_printer') || 'Not using this';
+  });
 
   // Dashboard Controls
   const [isShopOpen, setIsShopOpen] = useState<boolean>(() => {
@@ -289,6 +298,9 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
           paymentMethod: order.paymentMethod,
           bwPrinter: dashBwPrinter,
           colorPrinter: dashColorPrinter,
+          duplexPrinter: dashDuplexPrinter,
+          a3Printer: dashA3Printer,
+          photo4x6Printer: dashPhoto4x6Printer,
           multiPrinter: planCapabilities.multiPrinter,
           items: order.items || [],
         }),
@@ -698,6 +710,18 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
               setDashColorPrinter(json.data.colorPrinter);
               localStorage.setItem('agent_dash_color_printer', json.data.colorPrinter);
             }
+            if (json.data.duplexPrinter) {
+              setDashDuplexPrinter(json.data.duplexPrinter);
+              localStorage.setItem('agent_dash_duplex_printer', json.data.duplexPrinter);
+            }
+            if (json.data.a3Printer) {
+              setDashA3Printer(json.data.a3Printer);
+              localStorage.setItem('agent_dash_a3_printer', json.data.a3Printer);
+            }
+            if (json.data.photo4x6Printer) {
+              setDashPhoto4x6Printer(json.data.photo4x6Printer);
+              localStorage.setItem('agent_dash_photo4x6_printer', json.data.photo4x6Printer);
+            }
           }
         })
         .catch(() => {});
@@ -846,6 +870,9 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
   const handleSavePrinterSettings = async () => {
     localStorage.setItem('agent_dash_bw_printer', dashBwPrinter);
     localStorage.setItem('agent_dash_color_printer', dashColorPrinter);
+    localStorage.setItem('agent_dash_duplex_printer', dashDuplexPrinter);
+    localStorage.setItem('agent_dash_a3_printer', dashA3Printer);
+    localStorage.setItem('agent_dash_photo4x6_printer', dashPhoto4x6Printer);
     setSaveSuccessMsg(true);
     setTimeout(() => setSaveSuccessMsg(false), 2500);
 
@@ -859,6 +886,9 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           bwPrinter: dashBwPrinter,
+          duplexPrinter: dashDuplexPrinter,
+          a3Printer: dashA3Printer,
+          photo4x6Printer: dashPhoto4x6Printer,
           paperInkStatus,
           ...(planCapabilities.multiPrinter ? { colorPrinter: dashColorPrinter } : {}),
           ...(planCapabilities.counterApproval ? { cashApproval, paidApproval } : {}),
@@ -943,7 +973,7 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
   };
 
   const handleTestPrint = async (printerName: string) => {
-    if (printerName === 'Choose a printer...') {
+    if (!printerName || printerName === 'Choose a printer...' || printerName === 'Not using this') {
       alert('Please select a printer from the dropdown first.');
       return;
     }
@@ -1668,20 +1698,84 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
                   </div>
                 </div>
 
-                {/* Inactive Slots: Duplex, A3, 4x6 Photo */}
+                {/* Active Specialty Printer Slots: Duplex, A3, 4x6 Photo */}
                 <div className="space-y-2 pt-1 text-xs">
-                  <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100">
-                    <span className="text-slate-700 font-semibold">Duplex <span className="text-slate-400 font-normal">Mode Auto</span></span>
-                    <span className="text-slate-400 text-xs font-medium">Not using this</span>
-                  </div>
-                  <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100">
-                    <span className="text-slate-700 font-semibold">A3 <span className="text-slate-400 font-normal">A3 size</span></span>
-                    <span className="text-slate-400 text-xs font-medium">Not using this</span>
-                  </div>
-                  <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100">
-                    <span className="text-slate-700 font-semibold">4×6 Photo <span className="text-slate-400 font-normal">4×6 photo</span></span>
-                    <span className="text-slate-400 text-xs font-medium">Not using this</span>
-                  </div>
+                  {[
+                    {
+                      key: 'duplex',
+                      label: 'Duplex',
+                      sub: 'Mode Auto',
+                      value: dashDuplexPrinter,
+                      storageKey: 'agent_dash_duplex_printer',
+                      setter: setDashDuplexPrinter,
+                    },
+                    {
+                      key: 'a3',
+                      label: 'A3',
+                      sub: 'A3 size',
+                      value: dashA3Printer,
+                      storageKey: 'agent_dash_a3_printer',
+                      setter: setDashA3Printer,
+                    },
+                    {
+                      key: 'photo4x6',
+                      label: '4×6 Photo',
+                      sub: '4×6 photo',
+                      value: dashPhoto4x6Printer,
+                      storageKey: 'agent_dash_photo4x6_printer',
+                      setter: setDashPhoto4x6Printer,
+                    },
+                  ].map((slot) => (
+                    <div
+                      key={slot.key}
+                      className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-700 font-semibold">
+                          {slot.label} <span className="text-slate-400 font-normal">{slot.sub}</span>
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            slot.value && slot.value !== 'Not using this'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-slate-200/70 text-slate-500'
+                          }`}
+                        >
+                          {slot.value && slot.value !== 'Not using this' ? 'Active' : 'Optional'}
+                        </span>
+                      </div>
+                      <div className="flex items-center space-x-1.5">
+                        <select
+                          value={slot.value}
+                          onChange={(e) => {
+                            slot.setter(e.target.value);
+                            localStorage.setItem(slot.storageKey, e.target.value);
+                          }}
+                          className="flex-1 p-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                        >
+                          <option value="Not using this">Not using this</option>
+                          {detectedHardwarePrinters.map((p) => (
+                            <option key={`${slot.key}-${p}`} value={p}>
+                              {p} (Detected)
+                            </option>
+                          ))}
+                          {slot.value !== 'Not using this' &&
+                            !detectedHardwarePrinters.includes(slot.value) && (
+                              <option value={slot.value}>{slot.value}</option>
+                            )}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={!slot.value || slot.value === 'Not using this'}
+                          onClick={() => handleTestPrint(slot.value)}
+                          className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed"
+                          title={`Test ${slot.label} Printer`}
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
 
                 {/* Footer Save Settings */}

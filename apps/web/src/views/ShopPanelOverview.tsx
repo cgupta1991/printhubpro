@@ -28,6 +28,13 @@ import {
   Radio,
   FileText,
   Laptop,
+  Camera,
+  CreditCard,
+  Landmark,
+  Calculator,
+  BookOpen,
+  Palette,
+  Gauge,
 } from 'lucide-react';
 import { PrintAgentModal } from '../components/PrintAgentModal';
 import { CounterStandeeModal } from '../components/CounterStandeeModal';
@@ -693,6 +700,111 @@ export const ShopPanelOverview: React.FC<ShopPanelOverviewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* 6b. Cyber Cafe Daily Studios & Quick Tools Launcher */}
+        {onNavigateTab && (
+          <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-black text-slate-900 flex items-center space-x-1.5">
+                  <Sparkles className="w-4 h-4 text-purple-600" />
+                  <span>{lang === 'hi' ? 'साइबर कैफे पावर टूल्स (1-क्लिक लॉन्च)' : 'Cyber Cafe Daily Studios & Tools'}</span>
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {lang === 'hi'
+                    ? 'पासपोर्ट फोटो, PVC आधार कार्ड, सरकारी फॉर्म रीसाइज़र, PDF टूल्स, POS बिलिंग व उधार खाता'
+                    : 'Most-used cyber cafe tools ready on your counter: Photo Lab, PVC Cards, Sarkari Resizer, PDF Studio & POS'}
+                </p>
+              </div>
+              <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-full bg-purple-50 text-purple-700 border border-purple-200 w-max">
+                8 Active Tools
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {[
+                {
+                  tab: 'photo-studio',
+                  title: lang === 'hi' ? 'पासपोर्ट फोटो लैब' : 'Passport Photo Lab',
+                  sub: '35×45mm, Visa & 4×6/A4 Sheet',
+                  icon: Camera,
+                  accent: 'bg-pink-50 text-pink-600 border-pink-200/80',
+                },
+                {
+                  tab: 'pvc-card',
+                  title: lang === 'hi' ? 'PVC आधार/पैन कार्ड' : 'PVC Card Studio',
+                  sub: 'CR-80 Aadhaar, PAN & Voter Print',
+                  icon: CreditCard,
+                  accent: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
+                },
+                {
+                  tab: 'sarkari-hub',
+                  title: lang === 'hi' ? 'सरकारी फॉर्म हब' : 'Sarkari Form Resizer',
+                  sub: 'SSC, UPSC, RRB Exact px & KB',
+                  icon: Landmark,
+                  accent: 'bg-amber-50 text-amber-700 border-amber-200/80',
+                },
+                {
+                  tab: 'docs-studio',
+                  title: lang === 'hi' ? 'PDF व रिज़्यूमे टूल्स' : 'PDF & Resume Studio',
+                  sub: 'Merge, Image-to-PDF & Biodata',
+                  icon: FileText,
+                  accent: 'bg-teal-50 text-teal-700 border-teal-200/80',
+                },
+                {
+                  tab: 'pos',
+                  title: lang === 'hi' ? 'काउंटर POS बिलिंग' : 'Counter POS Billing',
+                  sub: 'Walk-in Cash + UPI Split Bill',
+                  icon: Calculator,
+                  accent: 'bg-indigo-50 text-indigo-700 border-indigo-200/80',
+                },
+                {
+                  tab: 'crm',
+                  title: lang === 'hi' ? 'डिजिटल उधार खाता' : 'Udhar Khata CRM',
+                  sub: 'Credit Ledger & WhatsApp Alert',
+                  icon: BookOpen,
+                  accent: 'bg-blue-50 text-blue-700 border-blue-200/80',
+                },
+                {
+                  tab: 'commercial',
+                  title: lang === 'hi' ? 'कार्ड व बिल बुक' : 'Card & Bill Book',
+                  sub: 'Visiting Card, Memo & Handbill',
+                  icon: Palette,
+                  accent: 'bg-purple-50 text-purple-700 border-purple-200/80',
+                },
+                {
+                  tab: 'hardware',
+                  title: lang === 'hi' ? 'हार्डवेयर व मुनाफा' : 'Hardware & Profit',
+                  sub: 'Toner Health & Margin Calc',
+                  icon: Gauge,
+                  accent: 'bg-slate-100 text-slate-700 border-slate-200',
+                },
+              ].map((tool) => {
+                const Icon = tool.icon;
+                return (
+                  <button
+                    key={tool.tab}
+                    type="button"
+                    onClick={() => onNavigateTab(tool.tab)}
+                    className="p-3 rounded-2xl border border-slate-200/90 hover:border-purple-400 hover:shadow-sm bg-slate-50/50 hover:bg-white text-left transition flex flex-col justify-between gap-2 group"
+                  >
+                    <div className={`w-8 h-8 rounded-xl border flex items-center justify-center ${tool.accent}`}>
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <span className="font-extrabold text-xs text-slate-900 group-hover:text-purple-700 block">
+                        {tool.title}
+                      </span>
+                      <span className="text-[10px] text-slate-500 block leading-tight mt-0.5">
+                        {tool.sub}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* 7. Daily & Weekly 4 KPI Stat Cards (Exact from Screenshot) */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">

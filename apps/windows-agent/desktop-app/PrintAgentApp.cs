@@ -921,6 +921,13 @@ namespace AutoPrintAgent
             WriteResponse(stream, 200, "OK", mime, data);
         }
 
+        private static bool IsConfiguredPrinter(string printerName)
+        {
+            return !string.IsNullOrEmpty(printerName)
+                && printerName != "Choose a printer..."
+                && printerName != "Not using this";
+        }
+
         private void SpoolOrderJsonPayload(string json)
         {
             try
@@ -933,6 +940,9 @@ namespace AutoPrintAgent
                 string custName = order.ContainsKey("customerName") && order["customerName"] != null ? order["customerName"].ToString() : "Customer";
                 string bwPrinter = order.ContainsKey("bwPrinter") && order["bwPrinter"] != null ? order["bwPrinter"].ToString() : AppStorage.GetDefaultPrinter();
                 string colorPrinter = order.ContainsKey("colorPrinter") && order["colorPrinter"] != null ? order["colorPrinter"].ToString() : bwPrinter;
+                string duplexPrinter = order.ContainsKey("duplexPrinter") && order["duplexPrinter"] != null ? order["duplexPrinter"].ToString() : "";
+                string a3Printer = order.ContainsKey("a3Printer") && order["a3Printer"] != null ? order["a3Printer"].ToString() : "";
+                string photo4x6Printer = order.ContainsKey("photo4x6Printer") && order["photo4x6Printer"] != null ? order["photo4x6Printer"].ToString() : "";
                 bool multiPrinter = order.ContainsKey("multiPrinter") && Convert.ToBoolean(order["multiPrinter"]);
 
                 ArrayList items = order.ContainsKey("items") ? order["items"] as ArrayList : null;
@@ -944,29 +954,50 @@ namespace AutoPrintAgent
                     if (it == null) continue;
                     string itemId = it.ContainsKey("id") && it["id"] != null ? it["id"].ToString() : "";
                     string fileName = it.ContainsKey("fileName") && it["fileName"] != null ? it["fileName"].ToString() : "Document.pdf";
-                    string colorMode = it.ContainsKey("colorMode") && it["colorMode"] != null ? it["colorMode"].ToString() : "BW";
+                    string colorMode = it.ContainsKey("colorMode") && it["colorMode"] != null ? it["colorMode"].ToString().ToUpperInvariant() : "BW";
+                    string paperSize = it.ContainsKey("paperSize") && it["paperSize"] != null ? it["paperSize"].ToString().ToUpperInvariant() : "A4";
+                    bool isDuplex = it.ContainsKey("isDuplex") && it["isDuplex"] != null && Convert.ToBoolean(it["isDuplex"]);
                     int copies = it.ContainsKey("copies") && it["copies"] != null ? Convert.ToInt32(it["copies"]) : 1;
 
-                    string targetPrinter = (colorMode == "COLOR" && multiPrinter && !string.IsNullOrEmpty(colorPrinter) && colorPrinter != "Choose a printer...")
-                        ? colorPrinter
-                        : bwPrinter;
-                    if (string.IsNullOrEmpty(targetPrinter) || targetPrinter == "Choose a printer...")
+                    string targetPrinter = null;
+                    if (paperSize == "PHOTO_4X6" && IsConfiguredPrinter(photo4x6Printer))
+                    {
+                        targetPrinter = photo4x6Printer;
+                    }
+                    else if (paperSize == "A3" && IsConfiguredPrinter(a3Printer))
+                    {
+                        targetPrinter = a3Printer;
+                    }
+                    else if (isDuplex && IsConfiguredPrinter(duplexPrinter))
+                    {
+                        targetPrinter = duplexPrinter;
+                    }
+                    else if (colorMode == "COLOR" && multiPrinter && IsConfiguredPrinter(colorPrinter))
+                    {
+                        targetPrinter = colorPrinter;
+                    }
+                    else if (IsConfiguredPrinter(bwPrinter))
+                    {
+                        targetPrinter = bwPrinter;
+                    }
+
+                    if (!IsConfiguredPrinter(targetPrinter))
                     {
                         targetPrinter = AppStorage.GetDefaultPrinter();
                     }
 
-                    bool ok = TryDownloadAndPrintItem(itemId, fileName, targetPrinter, colorMode == "COLOR", copies);
+                    bool ok = TryDownloadAndPrintItem(itemId, fileName, targetPrinter, colorMode == "COLOR", copies, paperSize, isDuplex);
                     if (!ok && targetPrinter.IndexOf("Print to PDF", StringComparison.OrdinalIgnoreCase) < 0)
                     {
                         string dummyErr;
-                        SpoolRawTextSlip(targetPrinter, "Order #" + orderNum, "Customer: " + custName + "\nFile: " + fileName + "\nCopies: " + copies + " (" + colorMode + ")", out dummyErr);
+                        SpoolRawTextSlip(targetPrinter, "Order #" + orderNum, "Customer: " + custName + "\nFile: " + fileName + "\nCopies: " + copies + " (" + colorMode + ", " + paperSize + (isDuplex ? ", Duplex" : "") + ")", out dummyErr);
                     }
                 }
             }
             catch { }
         }
 
-        private bool TryDownloadAndPrintItem(string itemId, string fileName, string printerName, bool isColor, int copies)
+        private bool TryDownloadAndPrintItem(string itemId, string fileName, string printerName, bool isColor, int copies, string paperSize, bool isDuplex)
         {
             if (string.IsNullOrEmpty(itemId)) return false;
             string ext = Path.GetExtension(fileName ?? "").ToLowerInvariant();
@@ -989,6 +1020,24 @@ namespace AutoPrintAgent
                         pd.DocumentName = fileName;
                         pd.PrinterSettings.Copies = (short)Math.Max(1, Math.Min(99, copies));
                         pd.DefaultPageSettings.Color = isColor;
+                        if (isDuplex && pd.PrinterSettings.CanDuplex)
+                        {
+                            pd.PrinterSettings.Duplex = Duplex.Vertical;
+                        }
+                        if (!string.IsNullOrEmpty(paperSize))
+                        {
+                            foreach (PaperSize ps in pd.PrinterSettings.PaperSizes)
+                            {
+                                string pName = (ps.PaperName ?? "").ToUpperInvariant();
+                                if ((paperSize == "A3" && pName.Contains("A3")) ||
+                                    (paperSize == "PHOTO_4X6" && (pName.Contains("4X6") || pName.Contains("4 X 6") || pName.Contains("10X15"))) ||
+                                    (paperSize == "LEGAL" && pName.Contains("LEGAL")))
+                                {
+                                    pd.DefaultPageSettings.PaperSize = ps;
+                                    break;
+                                }
+                            }
+                        }
                         pd.PrintPage += delegate(object s, PrintPageEventArgs ev)
                         {
                             Rectangle bounds = ev.MarginBounds;

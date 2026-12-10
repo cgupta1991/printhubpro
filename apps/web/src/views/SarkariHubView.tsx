@@ -11,7 +11,10 @@ export const SarkariHubView: React.FC<SarkariHubViewProps> = ({ lang }) => {
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [signFile, setSignFile] = useState<File | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [processedAssets, setProcessedAssets] = useState<{ photo?: string; sign?: string }>({});
+  const [processedAssets, setProcessedAssets] = useState<{
+    photo?: { url: string; width: number; height: number; sizeKb: number };
+    sign?: { url: string; width: number; height: number; sizeKb: number };
+  }>({});
 
   useEffect(() => {
     fetch('/api/v1/enterprise/sarkari/exams')
@@ -29,11 +32,14 @@ export const SarkariHubView: React.FC<SarkariHubViewProps> = ({ lang }) => {
     const file = type === 'PHOTO' ? photoFile : signFile;
     if (!file || !selectedExam) return;
 
+    const specs = type === 'PHOTO' ? selectedExam.photoSpecs : selectedExam.signatureSpecs;
     setIsProcessing(true);
     const formData = new FormData();
     formData.append('image', file);
-    formData.append('preset', selectedExam.id === 'SSC_CGL' ? 'SSC_EXAM' : 'UPSC_EXAM');
-    formData.append('assetType', type);
+    formData.append('targetWidth', String(specs.widthPx));
+    formData.append('targetHeight', String(specs.heightPx));
+    formData.append('maxKb', String(specs.maxKb));
+    formData.append('minKb', String(specs.minKb));
 
     try {
       const res = await fetch('/api/v1/studio/document/resize-exam-asset', {
@@ -42,10 +48,21 @@ export const SarkariHubView: React.FC<SarkariHubViewProps> = ({ lang }) => {
       });
       const data = await res.json();
       if (data.success && data.data?.imageBase64) {
+        const raw = String(data.data.imageBase64);
+        const dataUrl = raw.startsWith('data:')
+          ? raw
+          : `data:${data.data.mimeType || 'image/jpeg'};base64,${raw}`;
         setProcessedAssets((prev) => ({
           ...prev,
-          [type === 'PHOTO' ? 'photo' : 'sign']: `data:${data.data.mimeType};base64,${data.data.imageBase64}`,
+          [type === 'PHOTO' ? 'photo' : 'sign']: {
+            url: dataUrl,
+            width: data.data.width || specs.widthPx,
+            height: data.data.height || specs.heightPx,
+            sizeKb: Number(data.data.sizeKb || 0),
+          },
         }));
+      } else {
+        alert(data.error || 'Failed to resize asset');
       }
     } catch (_) {
       alert('Error resizing asset to government specification');
@@ -84,7 +101,10 @@ export const SarkariHubView: React.FC<SarkariHubViewProps> = ({ lang }) => {
             {exams.map((exam) => (
               <div
                 key={exam.id}
-                onClick={() => setSelectedExam(exam)}
+                onClick={() => {
+                  setSelectedExam(exam);
+                  setProcessedAssets({});
+                }}
                 className={`p-3.5 rounded-xl border cursor-pointer transition ${
                   selectedExam?.id === exam.id
                     ? 'bg-amber-50 border-amber-500 text-amber-950 shadow-sm'
@@ -192,12 +212,18 @@ export const SarkariHubView: React.FC<SarkariHubViewProps> = ({ lang }) => {
                     </button>
 
                     {processedAssets.photo && (
-                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
-                        <img src={processedAssets.photo} alt="Resized Photo" className="w-16 h-20 object-contain rounded border" />
+                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                        <div className="flex items-center space-x-2">
+                          <img src={processedAssets.photo.url} alt="Resized Photo" className="w-14 h-16 object-contain rounded border" />
+                          <div className="text-[10px] text-slate-600 font-mono">
+                            <span className="font-bold text-slate-900 block">{processedAssets.photo.width}×{processedAssets.photo.height}px</span>
+                            <span className="text-emerald-700 font-bold">{processedAssets.photo.sizeKb.toFixed(1)} KB</span>
+                          </div>
+                        </div>
                         <a
-                          href={processedAssets.photo}
+                          href={processedAssets.photo.url}
                           download={`Photo_${selectedExam.id}_${Date.now()}.jpg`}
-                          className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold flex items-center space-x-1"
+                          className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold flex items-center space-x-1 shrink-0"
                         >
                           <Download className="w-3.5 h-3.5" />
                           <span>Save JPG</span>
@@ -224,12 +250,18 @@ export const SarkariHubView: React.FC<SarkariHubViewProps> = ({ lang }) => {
                     </button>
 
                     {processedAssets.sign && (
-                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
-                        <img src={processedAssets.sign} alt="Resized Signature" className="w-24 h-12 object-contain rounded border" />
+                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                        <div className="flex items-center space-x-2">
+                          <img src={processedAssets.sign.url} alt="Resized Signature" className="w-20 h-10 object-contain rounded border" />
+                          <div className="text-[10px] text-slate-600 font-mono">
+                            <span className="font-bold text-slate-900 block">{processedAssets.sign.width}×{processedAssets.sign.height}px</span>
+                            <span className="text-emerald-700 font-bold">{processedAssets.sign.sizeKb.toFixed(1)} KB</span>
+                          </div>
+                        </div>
                         <a
-                          href={processedAssets.sign}
+                          href={processedAssets.sign.url}
                           download={`Sign_${selectedExam.id}_${Date.now()}.jpg`}
-                          className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold flex items-center space-x-1"
+                          className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold flex items-center space-x-1 shrink-0"
                         >
                           <Download className="w-3.5 h-3.5" />
                           <span>Save JPG</span>

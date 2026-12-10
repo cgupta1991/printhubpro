@@ -207,4 +207,27 @@ describe('Phase 4 — Windows Print Agent & Spooler Integration', () => {
     expect(res.body.success).toBe(true);
     expect(res.body.data.status).toBe('COMPLETED');
   });
+
+  it('8. Shop agent settings persist duplexPrinter, a3Printer, and photo4x6Printer slots', async () => {
+    const patchRes = await request(app)
+      .patch(`/api/v1/public/agent/shop/${shop.shopCode}/settings`)
+      .send({
+        bwPrinter: 'Canon LBP2900',
+        duplexPrinter: 'HP LaserJet M404dn',
+        a3Printer: 'Canon imageRUNNER 2425',
+        photo4x6Printer: 'Epson L805 Photo',
+      });
+
+    expect(patchRes.status).toBe(200);
+    expect(patchRes.body.success).toBe(true);
+
+    const getRes = await request(app)
+      .get(`/api/v1/public/agent/shop/${shop.shopCode}/settings`);
+
+    expect(getRes.status).toBe(200);
+    expect(getRes.body.data.bwPrinter).toBe('Canon LBP2900');
+    expect(getRes.body.data.duplexPrinter).toBe('HP LaserJet M404dn');
+    expect(getRes.body.data.a3Printer).toBe('Canon imageRUNNER 2425');
+    expect(getRes.body.data.photo4x6Printer).toBe('Epson L805 Photo');
+  });
 });

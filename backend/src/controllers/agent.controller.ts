@@ -1122,6 +1122,9 @@ export class AgentController {
           paidApproval: parsedSettings.paidApproval !== undefined ? Boolean(parsedSettings.paidApproval) : true,
           bwPrinter: parsedSettings.bwPrinter || 'Canon imageRUNNER 2006 (A4/Legal)',
           colorPrinter: parsedSettings.colorPrinter || 'Epson EcoTank L8050 Series',
+          duplexPrinter: parsedSettings.duplexPrinter || 'Not using this',
+          a3Printer: parsedSettings.a3Printer || 'Not using this',
+          photo4x6Printer: parsedSettings.photo4x6Printer || 'Not using this',
           capabilities: sub?.capabilities || resolvePlanCapabilities('TRIAL'),
           syncIntervalMs: sub?.syncIntervalMs || 500,
         },
@@ -1137,7 +1140,18 @@ export class AgentController {
   static async updateShopSettings(req: Request, res: Response) {
     try {
       const shopCode = (req.params.shopCode || req.query.shopCode || req.body.shopCode || '').toString().trim().toUpperCase();
-      const { paperInkStatus, cashApproval, paidApproval, bwPrinter, colorPrinter, shopName, name } = req.body;
+      const {
+        paperInkStatus,
+        cashApproval,
+        paidApproval,
+        bwPrinter,
+        colorPrinter,
+        duplexPrinter,
+        a3Printer,
+        photo4x6Printer,
+        shopName,
+        name,
+      } = req.body;
       const newName = (shopName || name || '').toString().trim();
 
       let shop = await prisma.shop.findFirst({
@@ -1205,6 +1219,9 @@ export class AgentController {
         ...(paidApproval !== undefined && { paidApproval: Boolean(paidApproval) }),
         ...(bwPrinter !== undefined && { bwPrinter }),
         ...(colorPrinter !== undefined && { colorPrinter }),
+        ...(duplexPrinter !== undefined && { duplexPrinter }),
+        ...(a3Printer !== undefined && { a3Printer }),
+        ...(photo4x6Printer !== undefined && { photo4x6Printer }),
         updatedAt: new Date().toISOString(),
       };
 

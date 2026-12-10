@@ -192,7 +192,7 @@ export class DocumentStudioController {
         targetWidth: w,
         targetHeight: h,
         maxKb: maxK,
-        minKb,
+        minKb: minK,
       });
 
       return res.json({
