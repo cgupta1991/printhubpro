@@ -30,9 +30,9 @@ namespace AutoPrintAgent
 {
     public class DesktopConfig
     {
-        public string shopCode = "CHAN-81";
-        public string apiUrl = "http://localhost:4000";
-        public string webUrl = "http://localhost:5180";
+        public string shopCode = "";
+        public string apiUrl = AppStorage.DEFAULT_API_URL;
+        public string webUrl = AppStorage.DEFAULT_WEB_URL;
         public bool autoCheckUpdates = true;
     }
 
@@ -59,6 +59,8 @@ namespace AutoPrintAgent
         public const string APP_VERSION = "v3.7.0";
         public const string CHANNEL = "STABLE";
         public const int BRIDGE_PORT = 41999;
+        public const string DEFAULT_API_URL = "https://prithub.growwia.com";
+        public const string DEFAULT_WEB_URL = "https://prithub.growwia.com";
 
         public static string GetAppDir()
         {
@@ -107,8 +109,8 @@ namespace AutoPrintAgent
                     if (map != null)
                     {
                         if (map.ContainsKey("shopCode") && map["shopCode"] != null) cfg.shopCode = map["shopCode"].ToString().Trim().ToUpperInvariant();
-                        if (map.ContainsKey("apiUrl") && map["apiUrl"] != null) cfg.apiUrl = map["apiUrl"].ToString().TrimEnd('/');
-                        if (map.ContainsKey("webUrl") && map["webUrl"] != null) cfg.webUrl = map["webUrl"].ToString().TrimEnd('/');
+                        if (map.ContainsKey("apiUrl") && map["apiUrl"] != null && !string.IsNullOrEmpty(map["apiUrl"].ToString().Trim())) cfg.apiUrl = map["apiUrl"].ToString().Trim().TrimEnd('/');
+                        if (map.ContainsKey("webUrl") && map["webUrl"] != null && !string.IsNullOrEmpty(map["webUrl"].ToString().Trim())) cfg.webUrl = map["webUrl"].ToString().Trim().TrimEnd('/');
                         if (map.ContainsKey("autoCheckUpdates")) cfg.autoCheckUpdates = Convert.ToBoolean(map["autoCheckUpdates"]);
                     }
                 }
@@ -190,9 +192,12 @@ namespace AutoPrintAgent
             UpdateInfoDto info = new UpdateInfoDto();
             try
             {
-                string api = string.IsNullOrEmpty(cfg.apiUrl) ? "http://localhost:4000" : cfg.apiUrl.TrimEnd('/');
-                string url = api + "/api/v1/public/agent/update-check?currentVersion=" + Uri.EscapeDataString(APP_VERSION)
-                    + "&shopCode=" + Uri.EscapeDataString(cfg.shopCode ?? "");
+                string api = string.IsNullOrEmpty(cfg.apiUrl) ? DEFAULT_API_URL : cfg.apiUrl.TrimEnd('/');
+                string url = api + "/api/v1/public/agent/update-check?currentVersion=" + Uri.EscapeDataString(APP_VERSION);
+                if (!string.IsNullOrEmpty(cfg.shopCode))
+                {
+                    url += "&shopCode=" + Uri.EscapeDataString(cfg.shopCode);
+                }
                 using (WebClient wc = new WebClient())
                 {
                     wc.Encoding = Encoding.UTF8;
@@ -430,8 +435,11 @@ namespace AutoPrintAgent
                 };
 
                 string appUrl = "http://127.0.0.1:" + activePort
-                    + "/?portal=agent&desktop=1&agentVersion=" + Uri.EscapeDataString(AppStorage.APP_VERSION)
-                    + "&shop=" + Uri.EscapeDataString(cfg.shopCode ?? "CHAN-81");
+                    + "/?portal=agent&desktop=1&agentVersion=" + Uri.EscapeDataString(AppStorage.APP_VERSION);
+                if (!string.IsNullOrEmpty(cfg.shopCode))
+                {
+                    appUrl += "&shop=" + Uri.EscapeDataString(cfg.shopCode);
+                }
                 webView.Source = new Uri(appUrl);
             };
 
@@ -499,7 +507,8 @@ namespace AutoPrintAgent
         {
             ContextMenuStrip menu = new ContextMenuStrip();
 
-            ToolStripMenuItem openIt = new ToolStripMenuItem("Open PrintHub Pro Desktop (" + cfg.shopCode + ")");
+            string shopLabel = string.IsNullOrEmpty(cfg.shopCode) ? "Connect Shop" : cfg.shopCode;
+            ToolStripMenuItem openIt = new ToolStripMenuItem("Open PrintHub Pro Desktop (" + shopLabel + ")");
             openIt.Font = new Font(openIt.Font, FontStyle.Bold);
             openIt.Click += delegate { ShowFromTray(); };
             menu.Items.Add(openIt);
@@ -533,42 +542,54 @@ namespace AutoPrintAgent
             trayIcon = new NotifyIcon();
             try { trayIcon.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
             catch { trayIcon.Icon = SystemIcons.Application; }
-            trayIcon.Text = "PrintHub Pro Desktop " + AppStorage.APP_VERSION + " (" + cfg.shopCode + ")";
+            trayIcon.Text = TruncateTrayText("PrintHub Pro Desktop " + AppStorage.APP_VERSION + " (" + shopLabel + ")");
             trayIcon.ContextMenuStrip = menu;
             trayIcon.Visible = true;
             trayIcon.DoubleClick += delegate { ShowFromTray(); };
+        }
+
+        private static string TruncateTrayText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "PrintHub Pro Desktop";
+            return text.Length <= 63 ? text : text.Substring(0, 63);
         }
 
         private void ShowServerSettingsDialog()
         {
             Form dlg = new Form();
             dlg.Text = "Server & Shop Settings (" + AppStorage.APP_VERSION + ")";
-            dlg.Width = 450;
-            dlg.Height = 230;
+            dlg.Width = 460;
+            dlg.Height = 270;
             dlg.StartPosition = FormStartPosition.CenterParent;
             dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
             dlg.MaximizeBox = false;
             dlg.MinimizeBox = false;
 
-            Label l1 = new Label { Text = "Shop Code:", Left = 18, Top = 22, Width = 120, Font = new Font("Segoe UI", 9, FontStyle.Bold) };
-            TextBox tShop = new TextBox { Text = cfg.shopCode, Left = 145, Top = 19, Width = 270 };
-            Label l2 = new Label { Text = "Backend API URL:", Left = 18, Top = 62, Width = 120, Font = new Font("Segoe UI", 9, FontStyle.Bold) };
-            TextBox tApi = new TextBox { Text = cfg.apiUrl, Left = 145, Top = 59, Width = 270 };
+            Label l1 = new Label { Text = "Shop Code:", Left = 18, Top = 22, Width = 135, Font = new Font("Segoe UI", 9, FontStyle.Bold) };
+            TextBox tShop = new TextBox { Text = cfg.shopCode, Left = 160, Top = 19, Width = 265, CharacterCasing = CharacterCasing.Upper };
+            Label l2 = new Label { Text = "Backend API URL:", Left = 18, Top = 62, Width = 135, Font = new Font("Segoe UI", 9, FontStyle.Bold) };
+            TextBox tApi = new TextBox { Text = string.IsNullOrEmpty(cfg.apiUrl) ? AppStorage.DEFAULT_API_URL : cfg.apiUrl, Left = 160, Top = 59, Width = 265 };
+            Label l3 = new Label { Text = "Web Portal URL:", Left = 18, Top = 102, Width = 135, Font = new Font("Segoe UI", 9, FontStyle.Bold) };
+            TextBox tWeb = new TextBox { Text = string.IsNullOrEmpty(cfg.webUrl) ? AppStorage.DEFAULT_WEB_URL : cfg.webUrl, Left = 160, Top = 99, Width = 265 };
 
-            Button bSave = new Button { Text = "Save & Reload App", Left = 145, Top = 115, Width = 155, Height = 34, BackColor = Color.FromArgb(79, 70, 229), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
+            Button bSave = new Button { Text = "Save & Reload App", Left = 160, Top = 152, Width = 165, Height = 34, BackColor = Color.FromArgb(79, 70, 229), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
             bSave.Click += delegate
             {
                 cfg.shopCode = tShop.Text.Trim().ToUpperInvariant();
-                cfg.apiUrl = tApi.Text.Trim().TrimEnd('/');
+                cfg.apiUrl = string.IsNullOrEmpty(tApi.Text.Trim()) ? AppStorage.DEFAULT_API_URL : tApi.Text.Trim().TrimEnd('/');
+                cfg.webUrl = string.IsNullOrEmpty(tWeb.Text.Trim()) ? AppStorage.DEFAULT_WEB_URL : tWeb.Text.Trim().TrimEnd('/');
                 AppStorage.SaveConfig(cfg);
-                trayIcon.Text = "PrintHub Pro Desktop " + AppStorage.APP_VERSION + " (" + cfg.shopCode + ")";
+                string shopLabel = string.IsNullOrEmpty(cfg.shopCode) ? "Connect Shop" : cfg.shopCode;
+                trayIcon.Text = TruncateTrayText("PrintHub Pro Desktop " + AppStorage.APP_VERSION + " (" + shopLabel + ")");
                 dlg.Close();
                 if (webView != null && webView.CoreWebView2 != null)
                 {
-                    webView.Source = new Uri("http://127.0.0.1:" + activePort + "/?portal=agent&desktop=1&agentVersion=" + AppStorage.APP_VERSION + "&shop=" + Uri.EscapeDataString(cfg.shopCode));
+                    string reloadUrl = "http://127.0.0.1:" + activePort + "/?portal=agent&desktop=1&agentVersion=" + Uri.EscapeDataString(AppStorage.APP_VERSION);
+                    if (!string.IsNullOrEmpty(cfg.shopCode)) reloadUrl += "&shop=" + Uri.EscapeDataString(cfg.shopCode);
+                    webView.Source = new Uri(reloadUrl);
                 }
             };
-            dlg.Controls.AddRange(new Control[] { l1, tShop, l2, tApi, bSave });
+            dlg.Controls.AddRange(new Control[] { l1, tShop, l2, tApi, l3, tWeb, bSave });
             dlg.ShowDialog(this);
         }
 
@@ -785,7 +806,7 @@ namespace AutoPrintAgent
 
         private void ProxyToBackend(NetworkStream clientStream, string method, string rawTarget, string[] reqHeaders, byte[] bodyBytes)
         {
-            string targetUrl = (string.IsNullOrEmpty(cfg.apiUrl) ? "http://localhost:4000" : cfg.apiUrl.TrimEnd('/')) + rawTarget;
+            string targetUrl = (string.IsNullOrEmpty(cfg.apiUrl) ? AppStorage.DEFAULT_API_URL : cfg.apiUrl.TrimEnd('/')) + rawTarget;
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(targetUrl);
             req.Method = method;
             req.KeepAlive = false;
@@ -919,7 +940,7 @@ namespace AutoPrintAgent
             string tempFile = Path.Combine(Path.GetTempPath(), "PrintHubSpool_" + itemId + "_" + DateTime.UtcNow.Ticks + ext);
             try
             {
-                string dlUrl = (string.IsNullOrEmpty(cfg.apiUrl) ? "http://localhost:4000" : cfg.apiUrl.TrimEnd('/'))
+                string dlUrl = (string.IsNullOrEmpty(cfg.apiUrl) ? AppStorage.DEFAULT_API_URL : cfg.apiUrl.TrimEnd('/'))
                     + "/api/v1/public/agent/items/" + Uri.EscapeDataString(itemId) + "/download";
                 using (WebClient wc = new WebClient()) { wc.DownloadFile(dlUrl, tempFile); }
                 if (!File.Exists(tempFile) || new FileInfo(tempFile).Length < 32) return false;
@@ -1016,7 +1037,7 @@ namespace AutoPrintAgent
                 string u = string.IsNullOrEmpty(rawUrl) ? "/downloads/PrintAgent.exe" : rawUrl.Trim();
                 if (!u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                 {
-                    u = (string.IsNullOrEmpty(cfg.apiUrl) ? "http://localhost:4000" : cfg.apiUrl.TrimEnd('/')) + (u.StartsWith("/") ? u : "/" + u);
+                    u = (string.IsNullOrEmpty(cfg.apiUrl) ? AppStorage.DEFAULT_API_URL : cfg.apiUrl.TrimEnd('/')) + (u.StartsWith("/") ? u : "/" + u);
                 }
 
                 bool isSetup = u.IndexOf("Setup", StringComparison.OrdinalIgnoreCase) >= 0;

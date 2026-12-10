@@ -25,6 +25,8 @@ namespace PrintHubSetup
     public class SetupWizardForm : Form
     {
         public const string SETUP_VERSION = "v3.7.0";
+        public const string DEFAULT_API_URL = "https://prithub.growwia.com";
+        public const string DEFAULT_WEB_URL = "https://prithub.growwia.com";
         public const string REG_UNINSTALL = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\PrintHubPro";
         public const string REG_RUN = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -37,8 +39,6 @@ namespace PrintHubSetup
 
         private TextBox txtInstallDir;
         private TextBox txtShopCode;
-        private TextBox txtApiUrl;
-        private TextBox txtWebUrl;
         private CheckBox chkDesktopShortcut;
         private CheckBox chkStartMenu;
         private CheckBox chkAutoStart;
@@ -126,21 +126,32 @@ namespace PrintHubSetup
                 }
             };
 
-            Label lShop = new Label { Text = "Shop Code (Optional):", Location = new Point(18, 112), AutoSize = true, Font = new Font("Segoe UI", 8.8F, FontStyle.Bold) };
-            txtShopCode = new TextBox { Text = "CHAN-81", Location = new Point(18, 132), Width = 140, Font = new Font("Consolas", 9.5F, FontStyle.Bold) };
+            Label lShop = new Label { Text = "Your Shop Code (Required):", Location = new Point(18, 114), AutoSize = true, Font = new Font("Segoe UI", 8.8F, FontStyle.Bold) };
+            txtShopCode = new TextBox { Text = "", Location = new Point(18, 135), Width = 367, Font = new Font("Consolas", 10F, FontStyle.Bold), CharacterCasing = CharacterCasing.Upper };
+            Label lShopHint = new Label
+            {
+                Text = "Enter your unique Shop Code from your PrintHub Pro dashboard (e.g. SH-1024).",
+                Location = new Point(18, 162),
+                Size = new Size(367, 20),
+                Font = new Font("Segoe UI", 8F),
+                ForeColor = Color.FromArgb(100, 116, 139)
+            };
 
-            Label lApi = new Label { Text = "Backend API Server URL:", Location = new Point(172, 112), AutoSize = true, Font = new Font("Segoe UI", 8.8F, FontStyle.Bold) };
-            txtApiUrl = new TextBox { Text = "http://localhost:4000", Location = new Point(172, 132), Width = 213 };
-
-            Label lWeb = new Label { Text = "Customer Web Portal URL:", Location = new Point(18, 166), AutoSize = true, Font = new Font("Segoe UI", 8.8F, FontStyle.Bold) };
-            txtWebUrl = new TextBox { Text = "http://localhost:5180", Location = new Point(18, 186), Width = 367 };
+            Label lServerInfo = new Label
+            {
+                Text = "Cloud Server: " + DEFAULT_API_URL + " (Pre-configured automatically)",
+                Location = new Point(18, 186),
+                Size = new Size(367, 20),
+                Font = new Font("Segoe UI", 8.2F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(15, 118, 110)
+            };
 
             chkDesktopShortcut = new CheckBox { Text = "Create Desktop Shortcut (PrintHub Pro)", Checked = true, Location = new Point(18, 224), AutoSize = true };
             chkStartMenu = new CheckBox { Text = "Add to Windows Start Menu Programs", Checked = true, Location = new Point(18, 250), AutoSize = true };
             chkAutoStart = new CheckBox { Text = "Start automatically when Windows boots", Checked = true, Location = new Point(18, 276), AutoSize = true };
 
             step2Panel.Controls.AddRange(new Control[] {
-                s2Title, lDir, txtInstallDir, bBrowse, lShop, txtShopCode, lApi, txtApiUrl, lWeb, txtWebUrl,
+                s2Title, lDir, txtInstallDir, bBrowse, lShop, txtShopCode, lShopHint, lServerInfo,
                 chkDesktopShortcut, chkStartMenu, chkAutoStart
             });
 
@@ -192,6 +203,18 @@ namespace PrintHubSetup
             }
             else if (step == 2)
             {
+                string enteredCode = (txtShopCode.Text ?? "").Trim().ToUpperInvariant();
+                if (string.IsNullOrEmpty(enteredCode))
+                {
+                    MessageBox.Show(
+                        "Please enter your Shop Code before installing.\nYou can find your unique Shop Code in your PrintHub Pro dashboard.",
+                        "Shop Code Required",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning
+                    );
+                    txtShopCode.Focus();
+                    return;
+                }
                 ShowStep(3);
                 btnNext.Enabled = false;
                 btnCancel.Enabled = false;
@@ -215,8 +238,8 @@ namespace PrintHubSetup
         {
             string targetDir = txtInstallDir.Text.Trim();
             string shopCode = txtShopCode.Text.Trim().ToUpperInvariant();
-            string apiUrl = txtApiUrl.Text.Trim().TrimEnd('/');
-            string webUrl = txtWebUrl.Text.Trim().TrimEnd('/');
+            string apiUrl = DEFAULT_API_URL;
+            string webUrl = DEFAULT_WEB_URL;
             bool makeDesktop = chkDesktopShortcut.Checked;
             bool makeMenu = chkStartMenu.Checked;
             bool autoStart = chkAutoStart.Checked;
@@ -312,7 +335,7 @@ namespace PrintHubSetup
                 if (silentMode)
                 {
                     string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PrintHubPro");
-                    PerformInstallation(dir, "CHAN-81", "http://localhost:4000", "http://localhost:5180", true, true, true, null);
+                    PerformInstallation(dir, null, SetupWizardForm.DEFAULT_API_URL, SetupWizardForm.DEFAULT_WEB_URL, true, true, true, null);
                     string exe = Path.Combine(dir, "PrintHubAgent.exe");
                     if (!noLaunch && File.Exists(exe)) Process.Start(new ProcessStartInfo { FileName = exe, Arguments = "--updated", UseShellExecute = true });
                     return;
@@ -390,12 +413,28 @@ namespace PrintHubSetup
             if (!Directory.Exists(cfgDir)) Directory.CreateDirectory(cfgDir);
             string cfgPath = Path.Combine(cfgDir, "config.json");
             Dictionary<string, object> cfgMap = new Dictionary<string, object>();
-            cfgMap["shopCode"] = string.IsNullOrEmpty(shopCode) ? "CHAN-81" : shopCode;
-            cfgMap["apiUrl"] = string.IsNullOrEmpty(apiUrl) ? "http://localhost:4000" : apiUrl;
-            cfgMap["webUrl"] = string.IsNullOrEmpty(webUrl) ? "http://localhost:5180" : webUrl;
-            cfgMap["autoPrintEnabled"] = true;
-            cfgMap["paidApproval"] = true;
-            cfgMap["soundBoxEnabled"] = true;
+            if (File.Exists(cfgPath))
+            {
+                try
+                {
+                    Dictionary<string, object> existing = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(cfgPath, Encoding.UTF8));
+                    if (existing != null) cfgMap = existing;
+                }
+                catch { }
+            }
+            if (!string.IsNullOrEmpty(shopCode))
+            {
+                cfgMap["shopCode"] = shopCode.Trim().ToUpperInvariant();
+            }
+            else if (!cfgMap.ContainsKey("shopCode") || cfgMap["shopCode"] == null)
+            {
+                cfgMap["shopCode"] = "";
+            }
+            cfgMap["apiUrl"] = string.IsNullOrEmpty(apiUrl) ? SetupWizardForm.DEFAULT_API_URL : apiUrl.Trim().TrimEnd('/');
+            cfgMap["webUrl"] = string.IsNullOrEmpty(webUrl) ? SetupWizardForm.DEFAULT_WEB_URL : webUrl.Trim().TrimEnd('/');
+            if (!cfgMap.ContainsKey("autoPrintEnabled")) cfgMap["autoPrintEnabled"] = true;
+            if (!cfgMap.ContainsKey("paidApproval")) cfgMap["paidApproval"] = true;
+            if (!cfgMap.ContainsKey("soundBoxEnabled")) cfgMap["soundBoxEnabled"] = true;
             File.WriteAllText(cfgPath, new JavaScriptSerializer().Serialize(cfgMap), Encoding.UTF8);
 
             if (reportProgress != null) reportProgress(82, "Creating Desktop & Windows Start Menu shortcuts...");
@@ -530,10 +569,30 @@ namespace PrintHubSetup
         {
             try
             {
+                string apiUrl = SetupWizardForm.DEFAULT_API_URL;
+                string shopCode = "";
+                string cfgPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PrintHubPro", "config.json");
+                if (File.Exists(cfgPath))
+                {
+                    try
+                    {
+                        Dictionary<string, object> existing = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(cfgPath, Encoding.UTF8));
+                        if (existing != null)
+                        {
+                            if (existing.ContainsKey("apiUrl") && existing["apiUrl"] != null && !string.IsNullOrEmpty(existing["apiUrl"].ToString()))
+                                apiUrl = existing["apiUrl"].ToString().Trim().TrimEnd('/');
+                            if (existing.ContainsKey("shopCode") && existing["shopCode"] != null)
+                                shopCode = existing["shopCode"].ToString().Trim().ToUpperInvariant();
+                        }
+                    }
+                    catch { }
+                }
                 using (WebClient wc = new WebClient())
                 {
                     wc.Encoding = Encoding.UTF8;
-                    return wc.DownloadString("http://localhost:4000/api/v1/public/agent/update-check?currentVersion=" + AGENT_VERSION + "&shopCode=CHAN-81");
+                    string url = apiUrl + "/api/v1/public/agent/update-check?currentVersion=" + AGENT_VERSION;
+                    if (!string.IsNullOrEmpty(shopCode)) url += "&shopCode=" + Uri.EscapeDataString(shopCode);
+                    return wc.DownloadString(url);
                 }
             }
             catch (Exception ex)

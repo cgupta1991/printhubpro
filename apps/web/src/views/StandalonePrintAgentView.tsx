@@ -63,9 +63,9 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
   const [shopName, setShopName] = useState<string>(() => {
     try {
       const u = JSON.parse(localStorage.getItem('user') || '{}');
-      return localStorage.getItem('agent_shop_name') || u?.shopName || 'Chandan Cyber Cafe';
+      return localStorage.getItem('agent_shop_name') || u?.shopName || 'My Print Shop';
     } catch {
-      return localStorage.getItem('agent_shop_name') || 'Chandan Cyber Cafe';
+      return localStorage.getItem('agent_shop_name') || 'My Print Shop';
     }
   });
   const [shopCode, setShopCode] = useState<string>(() => {
@@ -79,9 +79,9 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
         return clean;
       }
       const u = JSON.parse(localStorage.getItem('user') || '{}');
-      return localStorage.getItem('agent_shop_code') || u?.shopCode || 'CHAN-81';
+      return localStorage.getItem('agent_shop_code') || u?.shopCode || '';
     } catch {
-      return localStorage.getItem('agent_shop_code') || 'CHAN-81';
+      return localStorage.getItem('agent_shop_code') || '';
     }
   });
   const [shopPlan, setShopPlan] = useState<string>(() => {
@@ -120,8 +120,8 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
   });
 
   // Connect Shop Form Inputs (Step 1)
-  const [inputShopCode, setInputShopCode] = useState('SHIV-01');
-  const [inputPin, setInputPin] = useState('password123');
+  const [inputShopCode, setInputShopCode] = useState('');
+  const [inputPin, setInputPin] = useState('');
   const [isVerifying, setIsVerifying] = useState(false);
   const [activationError, setActivationError] = useState<string | null>(null);
 
@@ -367,12 +367,22 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
     announceVoiceAlert(`New QR print order received. Token ${randToken}, ${pages} pages from ${randName}`);
   };
 
+  const getResolvedShopCode = useCallback(() => {
+    try {
+      const u = JSON.parse(localStorage.getItem('user') || '{}');
+      return localStorage.getItem('agent_shop_code') || shopCode || u?.shopCode || '';
+    } catch {
+      return localStorage.getItem('agent_shop_code') || shopCode || '';
+    }
+  }, [shopCode]);
+
   // Live Orders Fetcher
   const fetchOrders = useCallback(async () => {
     try {
-      const activeShopCode = localStorage.getItem('agent_shop_code') || shopCode || 'SHIV-01';
+      const activeShopCode = getResolvedShopCode();
       const deviceToken = localStorage.getItem('agent_device_token') || '';
       const token = localStorage.getItem('token') || (JSON.parse(localStorage.getItem('user') || '{}')?.token);
+      if (!activeShopCode && !token && !deviceToken) return;
       const headers: any = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
       if (deviceToken) headers['x-device-token'] = deviceToken;
@@ -476,18 +486,12 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
         });
       }
     } catch (_) {}
-  }, [shopCode, soundBoxEnabled]);
+  }, [getResolvedShopCode, soundBoxEnabled]);
 
   const refreshShopStatus = useCallback(async () => {
     try {
-      const fallbackUserShop = (() => {
-        try {
-          return JSON.parse(localStorage.getItem('user') || '{}')?.shopCode || '';
-        } catch {
-          return '';
-        }
-      })();
-      const activeShopCode = localStorage.getItem('agent_shop_code') || shopCode || fallbackUserShop || 'CHAN-81';
+      const activeShopCode = getResolvedShopCode();
+      if (!activeShopCode) return;
       const res = await fetch(
         `/api/v1/public/agent/shop/${encodeURIComponent(activeShopCode)}/status?ts=${Date.now()}`,
         { cache: 'no-store' }
@@ -531,7 +535,7 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
         localStorage.setItem('agent_trial_expired', String(expiredFlag));
       }
     } catch {}
-  }, [shopCode]);
+  }, [getResolvedShopCode]);
 
   const getDesktopBridgeBase = () => {
     try {
@@ -579,9 +583,10 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
   const checkForSoftwareUpdates = useCallback(async (manual = false) => {
     if (manual) setIsCheckingUpdate(true);
     try {
-      const activeShopCode = localStorage.getItem('agent_shop_code') || shopCode || 'CHAN-81';
+      const activeShopCode = getResolvedShopCode();
+      const shopParam = activeShopCode ? `&shopCode=${encodeURIComponent(activeShopCode)}` : '';
       const res = await fetch(
-        `/api/v1/public/agent/update-check?currentVersion=${encodeURIComponent(installedAgentVersion)}&shopCode=${encodeURIComponent(activeShopCode)}&ts=${Date.now()}`,
+        `/api/v1/public/agent/update-check?currentVersion=${encodeURIComponent(installedAgentVersion)}${shopParam}&ts=${Date.now()}`,
         { cache: 'no-store' }
       );
       const json = await res.json();
@@ -600,7 +605,7 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
     } finally {
       if (manual) setIsCheckingUpdate(false);
     }
-  }, [installedAgentVersion, shopCode]);
+  }, [installedAgentVersion, getResolvedShopCode]);
 
   const handleInstallSoftwareUpdate = async () => {
     const dlUrl = otaInfo?.downloadUrl || '/downloads/PrintAgent-Setup.exe';
@@ -637,7 +642,7 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
 
   // Fetch Super Admin Branding, Initial Shop Status, Settings & Live Orders
   useEffect(() => {
-    const activeShopCode = localStorage.getItem('agent_shop_code') || shopCode || 'CHAN-81';
+    const activeShopCode = getResolvedShopCode();
 
     // 1. Fetch Dynamic Branding from Super Admin
     fetch(`/api/v1/saas/superadmin/branding?ts=${Date.now()}`, { cache: 'no-store' })
@@ -666,35 +671,37 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
     window.addEventListener('plan-change', onFocusOrPlanChange);
 
     // 3. Fetch Initial Shop Operational Settings from Backend
-    fetch(`/api/v1/public/agent/shop/${encodeURIComponent(activeShopCode)}/settings?ts=${Date.now()}`, { cache: 'no-store' })
-      .then((res) => res.json())
-      .then((json) => {
-        if (json.success && json.data) {
-          if (json.data.paperInkStatus) {
-            setPaperInkStatus(json.data.paperInkStatus);
-            localStorage.setItem('agent_paper_ink_status', json.data.paperInkStatus);
+    if (activeShopCode) {
+      fetch(`/api/v1/public/agent/shop/${encodeURIComponent(activeShopCode)}/settings?ts=${Date.now()}`, { cache: 'no-store' })
+        .then((res) => res.json())
+        .then((json) => {
+          if (json.success && json.data) {
+            if (json.data.paperInkStatus) {
+              setPaperInkStatus(json.data.paperInkStatus);
+              localStorage.setItem('agent_paper_ink_status', json.data.paperInkStatus);
+            }
+            if (typeof json.data.cashApproval === 'boolean') {
+              setCashApproval(json.data.cashApproval);
+              cashApprovalRef.current = json.data.cashApproval;
+              localStorage.setItem('agent_cash_approval', String(json.data.cashApproval));
+            }
+            if (typeof json.data.paidApproval === 'boolean') {
+              setPaidApproval(json.data.paidApproval);
+              paidApprovalRef.current = json.data.paidApproval;
+              localStorage.setItem('agent_paid_approval', String(json.data.paidApproval));
+            }
+            if (json.data.bwPrinter) {
+              setDashBwPrinter(json.data.bwPrinter);
+              localStorage.setItem('agent_dash_bw_printer', json.data.bwPrinter);
+            }
+            if (json.data.colorPrinter) {
+              setDashColorPrinter(json.data.colorPrinter);
+              localStorage.setItem('agent_dash_color_printer', json.data.colorPrinter);
+            }
           }
-          if (typeof json.data.cashApproval === 'boolean') {
-            setCashApproval(json.data.cashApproval);
-            cashApprovalRef.current = json.data.cashApproval;
-            localStorage.setItem('agent_cash_approval', String(json.data.cashApproval));
-          }
-          if (typeof json.data.paidApproval === 'boolean') {
-            setPaidApproval(json.data.paidApproval);
-            paidApprovalRef.current = json.data.paidApproval;
-            localStorage.setItem('agent_paid_approval', String(json.data.paidApproval));
-          }
-          if (json.data.bwPrinter) {
-            setDashBwPrinter(json.data.bwPrinter);
-            localStorage.setItem('agent_dash_bw_printer', json.data.bwPrinter);
-          }
-          if (json.data.colorPrinter) {
-            setDashColorPrinter(json.data.colorPrinter);
-            localStorage.setItem('agent_dash_color_printer', json.data.colorPrinter);
-          }
-        }
-      })
-      .catch(() => {});
+        })
+        .catch(() => {});
+    }
 
     // 4. Fetch Live Orders immediately & poll at plan-configured interval (0.5s Fast Sync vs 3s Standard)
     const syncMs = planCapabilities.fastSync ? 500 : 3000;
@@ -707,7 +714,7 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
       window.removeEventListener('focus', onFocusOrPlanChange);
       window.removeEventListener('plan-change', onFocusOrPlanChange);
     };
-  }, [fetchOrders, refreshShopStatus, checkDesktopBridge, checkForSoftwareUpdates, planCapabilities.fastSync, shopCode]);
+  }, [fetchOrders, refreshShopStatus, checkDesktopBridge, checkForSoftwareUpdates, getResolvedShopCode, planCapabilities.fastSync, shopCode]);
 
   // Toggle Shop Open / Closed Status (Manual Shopkeeper Control)
   const handleToggleShopOpen = async () => {
@@ -722,7 +729,8 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
     );
 
     try {
-      const activeShopCode = localStorage.getItem('agent_shop_code') || shopCode || 'SHIV-01';
+      const activeShopCode = getResolvedShopCode();
+      if (!activeShopCode) return;
       await fetch(`/api/v1/public/agent/shop/${encodeURIComponent(activeShopCode)}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -746,7 +754,8 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
     announceVoiceAlert(voiceMessages[status]);
 
     try {
-      const activeShopCode = localStorage.getItem('agent_shop_code') || shopCode || 'SHIV-01';
+      const activeShopCode = getResolvedShopCode();
+      if (!activeShopCode) return;
       await fetch(`/api/v1/public/agent/shop/${encodeURIComponent(activeShopCode)}/settings`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -776,7 +785,8 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
     );
 
     try {
-      const activeShopCode = localStorage.getItem('agent_shop_code') || shopCode || 'SHIV-01';
+      const activeShopCode = getResolvedShopCode();
+      if (!activeShopCode) return;
       const res = await fetch(`/api/v1/public/agent/shop/${encodeURIComponent(activeShopCode)}/settings`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -813,7 +823,8 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
     );
 
     try {
-      const activeShopCode = localStorage.getItem('agent_shop_code') || shopCode || 'SHIV-01';
+      const activeShopCode = getResolvedShopCode();
+      if (!activeShopCode) return;
       const res = await fetch(`/api/v1/public/agent/shop/${encodeURIComponent(activeShopCode)}/settings`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -841,7 +852,8 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
     announceVoiceAlert('Printer and operational settings saved successfully.');
 
     try {
-      const activeShopCode = localStorage.getItem('agent_shop_code') || shopCode || 'SHIV-01';
+      const activeShopCode = getResolvedShopCode();
+      if (!activeShopCode) return;
       await fetch(`/api/v1/public/agent/shop/${encodeURIComponent(activeShopCode)}/settings`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -913,6 +925,11 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
   const handleDisconnectShop = () => {
     if (confirm('Disconnect this PC from the current shop? You will need to pair again with a valid shop subscription.')) {
       localStorage.removeItem('agent_paired');
+      localStorage.removeItem('agent_shop_code');
+      localStorage.removeItem('agent_device_token');
+      setShopCode('');
+      setInputShopCode('');
+      setInputPin('');
       setIsActivated(false);
       setWizardStep(1);
       setIsWizardOpen(true);
@@ -988,7 +1005,8 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
     setIsEditingShopName(false);
 
     try {
-      const activeShopCode = localStorage.getItem('agent_shop_code') || shopCode || 'SHIV-01';
+      const activeShopCode = getResolvedShopCode();
+      if (!activeShopCode) return;
       await fetch(`/api/v1/public/agent/shop/${encodeURIComponent(activeShopCode)}/settings`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
