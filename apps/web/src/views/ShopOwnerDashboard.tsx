@@ -4,7 +4,6 @@ import {
   Check,
   RefreshCw,
   Layers,
-  Cpu,
   Clock,
   History,
   X,
@@ -14,17 +13,8 @@ import {
   FileText,
   Volume2,
   VolumeX,
-  Sparkles,
   Printer,
   QrCode,
-  ShieldCheck,
-  Camera,
-  CreditCard,
-  Landmark,
-  BookOpen,
-  Gauge,
-  Palette,
-  Calculator,
 } from 'lucide-react';
 import { CounterStandeeModal } from '../components/CounterStandeeModal';
 import { PrintAgentModal } from '../components/PrintAgentModal';
@@ -53,7 +43,6 @@ export const ShopOwnerDashboard: React.FC<ShopOwnerDashboardProps> = ({
     completedCount: 0,
   });
   const [isLoading, setIsLoading] = useState(false);
-  const [isAgentRunning, setIsAgentRunning] = useState(false);
   const [selectedTimelineOrder, setSelectedTimelineOrder] = useState<any | null>(null);
 
   // Print Agent Modal state (Screenshots 1 & 2 simulator)
@@ -249,23 +238,6 @@ export const ShopOwnerDashboard: React.FC<ShopOwnerDashboardProps> = ({
     } catch (_) {}
   };
 
-  const triggerMockAgentCycle = async () => {
-    setIsAgentRunning(true);
-    try {
-      const res = await fetch('/api/v1/orders/mock-agent/cycle', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (data.success) {
-        fetchData();
-      }
-    } catch (_) {
-    } finally {
-      setIsAgentRunning(false);
-    }
-  };
-
   const generatePairingCode = async () => {
     try {
       const res = await fetch('/api/v1/agent/generate-pairing-code', {
@@ -366,21 +338,6 @@ export const ShopOwnerDashboard: React.FC<ShopOwnerDashboardProps> = ({
             <span>{lang === 'hi' ? 'Windows PC पेयर करें' : 'Pair Windows PC'}</span>
           </button>
 
-          <button
-            onClick={triggerMockAgentCycle}
-            disabled={isAgentRunning}
-            className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-700 text-white rounded-xl text-xs font-bold flex items-center space-x-2 shadow transition"
-          >
-            <Cpu className={`w-4 h-4 ${isAgentRunning ? 'animate-spin' : ''}`} />
-            <span>
-              {isAgentRunning
-                ? 'Spooling...'
-                : lang === 'hi'
-                ? 'ऑटो-प्रिंट चलाएं'
-                : 'Run Print Agent Cycle'}
-            </span>
-          </button>
-
           {/* Counter QR Standee Button */}
           <button
             onClick={() => setIsStandeeModalOpen(true)}
@@ -398,60 +355,6 @@ export const ShopOwnerDashboard: React.FC<ShopOwnerDashboardProps> = ({
           >
             <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
           </button>
-        </div>
-      </div>
-
-      {/* 20-in-1 Cyber Cafe Super Suite Dock */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center space-x-2">
-            <div className="p-1.5 rounded-lg bg-indigo-50 text-indigo-600">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <h3 className="font-extrabold text-sm text-slate-900 tracking-tight">
-              {lang === 'hi' ? '20-इन-1 साइबर कैफे एवं ज़ेरॉक्स टूलकिट' : '20-in-1 Cyber Cafe & Print Super Suite'}
-            </h3>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-100 text-emerald-800">
-              All 20 Active
-            </span>
-          </div>
-          <div className="flex items-center space-x-2 text-[11px] text-slate-500">
-            <ShieldCheck className="w-4 h-4 text-emerald-600" />
-            <span>Zero File Retention Active • Auto-wiped upon print</span>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-10 gap-2 text-center text-xs">
-          {[
-            { label: 'Fast Queue', icon: '⚡', color: 'bg-blue-50 text-blue-700' },
-            { label: 'Counter POS', icon: '🧾', color: 'bg-emerald-50 text-emerald-700' },
-            { label: 'Passport Lab', icon: '📷', color: 'bg-indigo-50 text-indigo-700' },
-            { label: 'Smart PVC', icon: '💳', color: 'bg-teal-50 text-teal-700' },
-            { label: 'Sarkari Hub', icon: '🏛️', color: 'bg-amber-50 text-amber-700' },
-            { label: 'PDF Merge', icon: '📑', color: 'bg-purple-50 text-purple-700' },
-            { label: 'Resume Maker', icon: '📝', color: 'bg-rose-50 text-rose-700' },
-            { label: 'Visiting Cards', icon: '🎨', color: 'bg-pink-50 text-pink-700' },
-            { label: 'Udhar Khata', icon: '📖', color: 'bg-yellow-50 text-yellow-700' },
-            { label: 'Fleet Health', icon: '⚙️', color: 'bg-slate-100 text-slate-700' },
-            { label: 'QR Standee', icon: '🖨️', color: 'bg-cyan-50 text-cyan-700' },
-            { label: 'GST Invoices', icon: '💼', color: 'bg-emerald-50 text-emerald-700' },
-            { label: 'WhatsApp UPI', icon: '💬', color: 'bg-green-50 text-green-700' },
-            { label: 'Zero Retention', icon: '🔒', color: 'bg-teal-50 text-teal-700' },
-            { label: 'A3/A4 Duplex', icon: '📐', color: 'bg-blue-50 text-blue-700' },
-            { label: 'Rotate 90°', icon: '🔄', color: 'bg-indigo-50 text-indigo-700' },
-            { label: 'Img to PDF', icon: '🖼️', color: 'bg-purple-50 text-purple-700' },
-            { label: 'Shift Drawer', icon: '💰', color: 'bg-amber-50 text-amber-700' },
-            { label: 'P&L Reports', icon: '📊', color: 'bg-emerald-50 text-emerald-700' },
-            { label: 'Auto Spooler', icon: '🤖', color: 'bg-slate-100 text-slate-700' },
-          ].map((tool, idx) => (
-            <div
-              key={idx}
-              className={`p-2 rounded-xl border border-slate-100 hover:shadow-xs transition ${tool.color} flex flex-col items-center justify-center`}
-            >
-              <span className="text-base mb-0.5">{tool.icon}</span>
-              <span className="font-bold text-[9px] truncate max-w-full">{tool.label}</span>
-            </div>
-          ))}
         </div>
       </div>
 
@@ -908,18 +811,18 @@ export const ShopOwnerDashboard: React.FC<ShopOwnerDashboardProps> = ({
       <CounterStandeeModal
         isOpen={isStandeeModalOpen}
         onClose={() => setIsStandeeModalOpen(false)}
-        shopName={currentUser?.shopName || 'Chandan Cyber Cafe'}
-        shopCode={currentUser?.shopCode || 'CHAN-12'}
-        upiId={currentUser?.upiId || 'chan-12@upi'}
+        shopName={currentUser?.shopName || 'My Print Shop'}
+        shopCode={currentUser?.shopCode || 'DEMO_01'}
+        upiId={currentUser?.upiId || 'shop@upi'}
         lang={lang}
       />
 
-      {/* Windows Print Agent Simulation Modal (Matches Uploaded Screenshots) */}
+      {/* Windows Print Agent Simulation Modal */}
       <PrintAgentModal
         isOpen={isPrintAgentModalOpen}
         onClose={() => setIsPrintAgentModalOpen(false)}
-        shopName={currentUser?.shopName || 'Chandan Cyber Cafe'}
-        shopCode={activePairingCode || currentUser?.shopCode || 'CHAN-12'}
+        shopName={currentUser?.shopName || 'My Print Shop'}
+        shopCode={activePairingCode || currentUser?.shopCode || 'DEMO_01'}
         initialMode={printAgentInitialMode}
         lang={lang}
       />
