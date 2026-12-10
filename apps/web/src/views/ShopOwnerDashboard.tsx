@@ -7,7 +7,7 @@ import {
   Clock,
   History,
   X,
-  Laptop,
+  Download,
   AlertTriangle,
   MessageSquare,
   FileText,
@@ -48,11 +48,6 @@ export const ShopOwnerDashboard: React.FC<ShopOwnerDashboardProps> = ({
   // Print Agent Modal state (Screenshots 1 & 2 simulator)
   const [isPrintAgentModalOpen, setIsPrintAgentModalOpen] = useState(false);
   const [printAgentInitialMode, setPrintAgentInitialMode] = useState<'wizard' | 'dashboard'>('dashboard');
-
-  // Pairing Modal state
-  const [pairingModalOpen, setPairingModalOpen] = useState(false);
-  const [activePairingCode, setActivePairingCode] = useState<string | null>(null);
-  const [pairingExpiresIn, setPairingExpiresIn] = useState(600);
 
   // Advanced features state: Sound, GST, Live Stream, Standee
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -238,23 +233,6 @@ export const ShopOwnerDashboard: React.FC<ShopOwnerDashboardProps> = ({
     } catch (_) {}
   };
 
-  const generatePairingCode = async () => {
-    try {
-      const res = await fetch('/api/v1/agent/generate-pairing-code', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (data.success) {
-        setActivePairingCode(data.data.pairingCode);
-        setPairingExpiresIn(600);
-        setPairingModalOpen(true);
-      }
-    } catch (err) {
-      alert('Failed to generate pairing code');
-    }
-  };
-
   const openTimeline = async (orderId: string) => {
     try {
       const res = await fetch(`/api/v1/orders/${orderId}/timeline`, {
@@ -330,13 +308,15 @@ export const ShopOwnerDashboard: React.FC<ShopOwnerDashboardProps> = ({
             <span>{lang === 'hi' ? '💻 Windows प्रिंट एजेंट' : '💻 Windows Print Agent'}</span>
           </button>
 
-          <button
-            onClick={generatePairingCode}
+          <a
+            href="/downloads/PrintAgent-Setup.exe"
+            download="PrintAgent-Setup.exe"
             className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center space-x-2 shadow transition"
+            title="Download Windows Desktop Software (.exe)"
           >
-            <Laptop className="w-4 h-4" />
-            <span>{lang === 'hi' ? 'Windows PC पेयर करें' : 'Pair Windows PC'}</span>
-          </button>
+            <Download className="w-4 h-4" />
+            <span>{lang === 'hi' ? 'PC सॉफ्टवेयर डाउनलोड (.exe)' : 'Download PC Software (.exe)'}</span>
+          </a>
 
           {/* Counter QR Standee Button */}
           <button
@@ -594,59 +574,6 @@ export const ShopOwnerDashboard: React.FC<ShopOwnerDashboardProps> = ({
         </div>
       </div>
 
-      {/* Pairing Modal */}
-      {pairingModalOpen && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4 text-center">
-            <div className="w-12 h-12 bg-indigo-100 text-indigo-600 rounded-full flex items-center justify-center mx-auto">
-              <Laptop className="w-6 h-6" />
-            </div>
-            <h3 className="font-bold text-lg text-slate-900">
-              {lang === 'hi' ? 'Windows Print Agent पेयर करें' : 'Pair Windows Print Agent'}
-            </h3>
-            <p className="text-xs text-slate-500">
-              {lang === 'hi'
-                ? 'दुकान के Windows PC पर कमांड लाइन में यह 6-अंकों का कोड दर्ज करें:'
-                : 'Enter this 6-digit code in the Windows Agent terminal on your print computer:'}
-            </p>
-
-            <div className="p-4 bg-slate-50 rounded-xl border border-slate-200">
-              <span className="text-4xl font-extrabold tracking-widest text-indigo-600 font-mono">
-                {activePairingCode}
-              </span>
-              <span className="text-[11px] text-slate-400 block mt-1">
-                Valid for 10 minutes (One-time secure code)
-              </span>
-            </div>
-
-            <div className="text-left bg-slate-900 text-slate-200 p-3 rounded-lg text-xs font-mono">
-              <span className="text-slate-400"># Windows Command:</span>
-              <br />
-              npm run pair {activePairingCode}
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => {
-                  setPairingModalOpen(false);
-                  setPrintAgentInitialMode('wizard');
-                  setIsPrintAgentModalOpen(true);
-                }}
-                className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-1"
-              >
-                <span>{lang === 'hi' ? '🖥️ एजेंट सेटअप विज़ार्ड खोलें' : '🖥️ Launch Setup Wizard'}</span>
-              </button>
-              <button
-                onClick={() => setPairingModalOpen(false)}
-                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-bold"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Audit Timeline Modal */}
       {selectedTimelineOrder && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
@@ -822,7 +749,7 @@ export const ShopOwnerDashboard: React.FC<ShopOwnerDashboardProps> = ({
         isOpen={isPrintAgentModalOpen}
         onClose={() => setIsPrintAgentModalOpen(false)}
         shopName={currentUser?.shopName || 'My Print Shop'}
-        shopCode={activePairingCode || currentUser?.shopCode || 'DEMO_01'}
+        shopCode={currentUser?.shopCode || 'DEMO_01'}
         initialMode={printAgentInitialMode}
         lang={lang}
       />
