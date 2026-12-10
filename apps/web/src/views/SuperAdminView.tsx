@@ -169,10 +169,19 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   const [newShopForm, setNewShopForm] = useState({
     name: '',
     code: '',
-    city: '',
+    ownerName: '',
+    email: '',
+    password: '',
     phone: '',
+    city: '',
+    address: '',
+    upiId: '',
     plan: 'TRIAL',
+    partnerCode: '',
   });
+  const [showNewShopPassword, setShowNewShopPassword] = useState(false);
+  const [isCreatingShop, setIsCreatingShop] = useState(false);
+  const [createShopError, setCreateShopError] = useState<string | null>(null);
 
   // New Coupon Form
   const [newCouponForm, setNewCouponForm] = useState({
@@ -602,14 +611,19 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
             json.data.map((t: any) => {
               const primaryShop = t.shops?.[0];
               const primaryBranch = primaryShop?.branches?.[0];
+              const primaryUser =
+                t.users?.find((u: any) => u.role === 'SHOP_OWNER') || t.users?.[0];
               return {
                 id: t.id,
                 tenantId: t.id,
                 name: primaryShop?.name || t.name,
                 slug: t.slug,
                 code: primaryShop?.shopCode || 'SHOP-01',
+                ownerName: primaryUser?.fullName || '',
+                ownerEmail: primaryUser?.email || '',
                 city: primaryBranch?.address || 'India',
                 phone: primaryBranch?.phone || '+91 98000 00000',
+                upiId: primaryShop?.upiId || '',
                 plan: t.plan || 'TRIAL',
                 status: t.status || 'ACTIVE',
                 trialPrintsLeft: 10,
@@ -1372,29 +1386,88 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     );
   };
 
-  const handleCreateNewShop = (e: React.FormEvent) => {
+  const handleCreateNewShop = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newShopForm.name || !newShopForm.code) return;
+    setCreateShopError(null);
 
-    const newShop = {
-      id: `t_${Date.now()}`,
-      name: newShopForm.name,
-      slug: newShopForm.name.toLowerCase().replace(/[^a-z0-9]/g, '-'),
-      code: newShopForm.code.toUpperCase(),
-      city: newShopForm.city || 'India',
-      phone: newShopForm.phone || '+91 98000 00000',
-      plan: newShopForm.plan,
-      status: 'ACTIVE',
-      trialPrintsLeft: 10,
-      partner: { brandName: 'Direct Platform', partnerCode: 'DIRECT-00' },
-      hardware: { machineName: 'NEW-TERMINAL', status: 'WAITING_PAIR', printers: 'Awaiting PC Setup' },
-      createdAt: new Date().toISOString().split('T')[0],
-      pin: 'password123',
-    };
+    if (!newShopForm.name.trim() || !newShopForm.ownerName.trim() || !newShopForm.email.trim() || !newShopForm.password.trim()) {
+      setCreateShopError('Shop Name, Owner Name, Email, and Password are required.');
+      return;
+    }
 
-    setTenants([newShop, ...tenants]);
-    setIsNewShopModalOpen(false);
-    setNewShopForm({ name: '', code: '', city: '', phone: '', plan: 'TRIAL' });
+    if (newShopForm.password.trim().length < 6) {
+      setCreateShopError('Owner password must be at least 6 characters.');
+      return;
+    }
+
+    const token = localStorage.getItem('token') || '';
+    if (!token) {
+      setCreateShopError('Super Admin session expired. Please sign out and log in again.');
+      return;
+    }
+
+    setIsCreatingShop(true);
+    try {
+      const combinedAddress = [newShopForm.address.trim(), newShopForm.city.trim()]
+        .filter(Boolean)
+        .join(', ');
+
+      const res = await fetch('/api/v1/saas/superadmin/tenants', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          shopName: newShopForm.name.trim(),
+          shopCode: newShopForm.code.trim() || undefined,
+          ownerName: newShopForm.ownerName.trim(),
+          email: newShopForm.email.trim(),
+          password: newShopForm.password.trim(),
+          phone: newShopForm.phone.trim() || '9876543210',
+          city: newShopForm.city.trim(),
+          address: combinedAddress || newShopForm.city.trim() || undefined,
+          upiId: newShopForm.upiId.trim() || undefined,
+          plan: newShopForm.plan,
+          partnerCode: newShopForm.partnerCode.trim() || undefined,
+        }),
+      });
+
+      const json = await res.json().catch(() => ({}));
+      if (res.status === 401 || res.status === 403) {
+        setCreateShopError(json.error || 'Super Admin authorization required. Please log in again.');
+        return;
+      }
+      if (!res.ok || !json.success || !json.data) {
+        setCreateShopError(json.error || 'Failed to register shop in database.');
+        return;
+      }
+
+      const created = json.data;
+      setIsNewShopModalOpen(false);
+      setNewShopForm({
+        name: '',
+        code: '',
+        ownerName: '',
+        email: '',
+        password: '',
+        phone: '',
+        city: '',
+        address: '',
+        upiId: '',
+        plan: 'TRIAL',
+        partnerCode: '',
+      });
+      setShowNewShopPassword(false);
+      fetchLiveSuperAdminData();
+      alert(
+        `Shop "${created.shop?.name}" (${created.shop?.shopCode}) created successfully!\nOwner Login: ${created.user?.email}`
+      );
+    } catch (err: any) {
+      setCreateShopError(err?.message || 'Network error while creating shop.');
+    } finally {
+      setIsCreatingShop(false);
+    }
   };
 
   const handleExportBackup = () => {
@@ -1424,7 +1497,10 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     const matchesSearch =
       t.name.toLowerCase().includes(q) ||
       t.code.toLowerCase().includes(q) ||
-      t.city.toLowerCase().includes(q);
+      (t.city || '').toLowerCase().includes(q) ||
+      (t.ownerName || '').toLowerCase().includes(q) ||
+      (t.ownerEmail || '').toLowerCase().includes(q) ||
+      (t.phone || '').toLowerCase().includes(q);
 
     if (!matchesSearch) return false;
     if (planFilter === 'TRIAL') return t.plan === 'TRIAL';
@@ -1871,7 +1947,10 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
             </button>
 
             <button
-              onClick={() => setIsNewShopModalOpen(true)}
+              onClick={() => {
+                setCreateShopError(null);
+                setIsNewShopModalOpen(true);
+              }}
               className="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black transition flex items-center space-x-1.5 shadow-sm"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -2121,6 +2200,11 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                       <tr key={t.id} className="hover:bg-slate-50/70 transition">
                         <td className="p-4">
                           <span className="font-extrabold text-slate-900 block text-sm">{t.name}</span>
+                          {(t.ownerName || t.ownerEmail) && (
+                            <span className="text-[11px] font-semibold text-slate-700 block">
+                              {t.ownerName}{t.ownerName && t.ownerEmail ? ' · ' : ''}{t.ownerEmail}
+                            </span>
+                          )}
                           <span className="text-[11px] text-slate-500">{t.city} • {t.phone}</span>
                           <span className="text-[10px] text-slate-400 font-mono block">Registered: {t.createdAt}</span>
                         </td>
@@ -4471,96 +4555,240 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
       </div>
 
       {/* ========================================================================= */}
-      {/* MODAL 1: + ADD NEW SHOP (Super Admin Quick Creation)                      */}
+      {/* MODAL 1: + ADD NEW SHOP (Super Admin Full Creation -> MySQL)              */}
       {/* ========================================================================= */}
       {isNewShopModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 max-w-md w-full space-y-5 animate-in fade-in duration-150">
+          <div className="bg-white rounded-3xl shadow-2xl p-6 sm:p-7 max-w-xl w-full max-h-[92vh] overflow-y-auto space-y-5 animate-in fade-in duration-150">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
-                <h3 className="font-black text-base text-slate-900">Register New Shop</h3>
-                <p className="text-xs text-slate-400">Add a cyber cafe on behalf of an owner</p>
+                <h3 className="font-black text-base text-slate-900">Register New Shop & Owner Account</h3>
+                <p className="text-xs text-slate-400">Create a verified print shop, branch, pricing card, and owner login in database</p>
               </div>
-              <button onClick={() => setIsNewShopModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-700">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsNewShopModalOpen(false);
+                  setCreateShopError(null);
+                }}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateNewShop} className="space-y-3.5 text-xs">
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Shop Name *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Anand Xerox Center"
-                  value={newShopForm.name}
-                  onChange={(e) => setNewShopForm({ ...newShopForm, name: e.target.value })}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-medium focus:outline-none focus:ring-2 focus:ring-purple-500"
-                />
+            {createShopError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-center space-x-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{createShopError}</span>
               </div>
+            )}
 
-              <div className="grid grid-cols-2 gap-3">
+            <form onSubmit={handleCreateNewShop} className="space-y-4 text-xs">
+              {/* Section 1: Shop Details */}
+              <div className="p-3.5 rounded-2xl bg-slate-50/80 border border-slate-200/80 space-y-3">
+                <div className="text-[11px] font-black uppercase tracking-wider text-purple-700">
+                  1. Shop & Location Details
+                </div>
+
                 <div>
-                  <label className="font-bold text-slate-700 block mb-1">Shop Code *</label>
+                  <label className="font-bold text-slate-700 block mb-1">Shop / Cyber Cafe Name *</label>
                   <input
                     type="text"
                     required
-                    placeholder="e.g. ANAND-01"
-                    value={newShopForm.code}
-                    onChange={(e) => setNewShopForm({ ...newShopForm, code: e.target.value.toUpperCase() })}
-                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono uppercase font-bold focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    placeholder="e.g. Anand Xerox Center"
+                    value={newShopForm.name}
+                    onChange={(e) => setNewShopForm({ ...newShopForm, name: e.target.value })}
+                    className="w-full p-2.5 bg-white border border-slate-300 rounded-xl font-medium focus:outline-none focus:ring-2 focus:ring-purple-500"
                   />
                 </div>
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">City / Location</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Patna"
-                    value={newShopForm.city}
-                    onChange={(e) => setNewShopForm({ ...newShopForm, city: e.target.value })}
-                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-medium focus:outline-none focus:ring-2 focus:ring-purple-500"
-                  />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">
+                      Shop Code <span className="text-slate-400 font-normal">(auto if empty)</span>
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. ANAND-01"
+                      value={newShopForm.code}
+                      onChange={(e) => setNewShopForm({ ...newShopForm, code: e.target.value.toUpperCase() })}
+                      className="w-full p-2.5 bg-white border border-slate-300 rounded-xl font-mono uppercase font-bold focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">City / Town *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Patna"
+                      value={newShopForm.city}
+                      onChange={(e) => setNewShopForm({ ...newShopForm, city: e.target.value })}
+                      className="w-full p-2.5 bg-white border border-slate-300 rounded-xl font-medium focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Full Shop Address</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Boring Road, Near Crossing"
+                      value={newShopForm.address}
+                      onChange={(e) => setNewShopForm({ ...newShopForm, address: e.target.value })}
+                      className="w-full p-2.5 bg-white border border-slate-300 rounded-xl font-medium focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">
+                      Shop UPI ID <span className="text-slate-400 font-normal">(QR Payments)</span>
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. anandxerox@okaxis"
+                      value={newShopForm.upiId}
+                      onChange={(e) => setNewShopForm({ ...newShopForm, upiId: e.target.value })}
+                      className="w-full p-2.5 bg-white border border-slate-300 rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    />
+                  </div>
                 </div>
               </div>
 
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Owner WhatsApp Phone</label>
-                <input
-                  type="tel"
-                  placeholder="+91 98765 43210"
-                  value={newShopForm.phone}
-                  onChange={(e) => setNewShopForm({ ...newShopForm, phone: e.target.value })}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-purple-500"
-                />
-              </div>
+              {/* Section 2: Owner Account & Plan */}
+              <div className="p-3.5 rounded-2xl bg-slate-50/80 border border-slate-200/80 space-y-3">
+                <div className="text-[11px] font-black uppercase tracking-wider text-purple-700">
+                  2. Owner Login Credentials & Subscription Plan
+                </div>
 
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Initial Plan</label>
-                <select
-                  value={newShopForm.plan}
-                  onChange={(e) => setNewShopForm({ ...newShopForm, plan: e.target.value })}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-bold focus:outline-none focus:ring-2 focus:ring-purple-500"
-                >
-                  <option value="TRIAL">TRIAL (24h Free Demo)</option>
-                  <option value="STARTER">STARTER (₹249/mo)</option>
-                  <option value="PRO">PRO (₹699/mo)</option>
-                  <option value="LIFETIME">LIFETIME (₹1,499)</option>
-                </select>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Owner Full Name *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Anand Kumar"
+                      value={newShopForm.ownerName}
+                      onChange={(e) => setNewShopForm({ ...newShopForm, ownerName: e.target.value })}
+                      className="w-full p-2.5 bg-white border border-slate-300 rounded-xl font-medium focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Owner WhatsApp Phone *</label>
+                    <input
+                      type="tel"
+                      required
+                      placeholder="+91 98765 43210"
+                      value={newShopForm.phone}
+                      onChange={(e) => setNewShopForm({ ...newShopForm, phone: e.target.value })}
+                      className="w-full p-2.5 bg-white border border-slate-300 rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Owner Login Email *</label>
+                    <input
+                      type="email"
+                      required
+                      placeholder="owner@anandxerox.com"
+                      value={newShopForm.email}
+                      onChange={(e) => setNewShopForm({ ...newShopForm, email: e.target.value })}
+                      className="w-full p-2.5 bg-white border border-slate-300 rounded-xl font-medium focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Login Password * (min 6 chars)</label>
+                    <div className="relative">
+                      <input
+                        type={showNewShopPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        placeholder="Create shop password"
+                        value={newShopForm.password}
+                        onChange={(e) => setNewShopForm({ ...newShopForm, password: e.target.value })}
+                        className="w-full p-2.5 pr-9 bg-white border border-slate-300 rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewShopPassword(!showNewShopPassword)}
+                        className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+                        title={showNewShopPassword ? 'Hide password' : 'Show password'}
+                      >
+                        {showNewShopPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Initial Plan *</label>
+                    <select
+                      value={newShopForm.plan}
+                      onChange={(e) => setNewShopForm({ ...newShopForm, plan: e.target.value })}
+                      className="w-full p-2.5 bg-white border border-slate-300 rounded-xl font-bold focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    >
+                      {Object.keys(plansConfig).length > 0 ? (
+                        Object.keys(plansConfig).map((pk) => {
+                          const pl = plansConfig[pk];
+                          const labelPrice =
+                            pk === 'TRIAL'
+                              ? `${pl?.trialHours || 24}h Free Demo`
+                              : pk === 'LIFETIME'
+                              ? `₹${pl?.priceYearly ?? pl?.priceMonthly ?? 1499} One-Time`
+                              : `₹${pl?.priceMonthly ?? 0}/mo`;
+                          return (
+                            <option key={pk} value={pk}>
+                              {pk} ({labelPrice})
+                            </option>
+                          );
+                        })
+                      ) : (
+                        <>
+                          <option value="TRIAL">TRIAL (24h Free Demo)</option>
+                          <option value="STARTER">STARTER (₹249/mo)</option>
+                          <option value="PRO">PRO (₹699/mo)</option>
+                          <option value="LIFETIME">LIFETIME (₹1,499)</option>
+                        </>
+                      )}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">
+                      Partner Referral Code <span className="text-slate-400 font-normal">(Optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. PARTNER-NCR-01"
+                      value={newShopForm.partnerCode}
+                      onChange={(e) => setNewShopForm({ ...newShopForm, partnerCode: e.target.value.toUpperCase() })}
+                      className="w-full p-2.5 bg-white border border-slate-300 rounded-xl font-mono uppercase focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end space-x-2">
                 <button
                   type="button"
-                  onClick={() => setIsNewShopModalOpen(false)}
-                  className="px-4 py-2 border border-slate-200 text-slate-600 rounded-xl font-bold"
+                  disabled={isCreatingShop}
+                  onClick={() => {
+                    setIsNewShopModalOpen(false);
+                    setCreateShopError(null);
+                  }}
+                  className="px-4 py-2 border border-slate-200 text-slate-600 rounded-xl font-bold hover:bg-slate-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-black shadow-md transition"
+                  disabled={isCreatingShop}
+                  className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 disabled:opacity-60 text-white rounded-xl font-black shadow-md transition flex items-center space-x-1.5"
                 >
-                  Create Shop
+                  {isCreatingShop && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{isCreatingShop ? 'Creating Shop...' : 'Create Shop & Owner Account'}</span>
                 </button>
               </div>
             </form>

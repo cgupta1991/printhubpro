@@ -104,6 +104,7 @@ router.get('/pos/reports/daily', authenticateToken, PosController.getDailyFinanc
 // SaaS Super Admin API (Authenticated with demo fallback)
 router.get('/saas/superadmin/overview', authenticateToken, SaasController.getOverview);
 router.get('/saas/superadmin/tenants', SaasController.getTenants);
+router.post('/saas/superadmin/tenants', authenticateToken, requireRoles('SUPER_ADMIN'), SaasController.createTenant);
 router.patch('/saas/superadmin/tenants/:id', SaasController.updateTenant);
 router.delete('/saas/superadmin/tenants/:id', SaasController.deleteTenant);
 router.get('/saas/superadmin/payouts', authenticateToken, SaasController.getPayouts);

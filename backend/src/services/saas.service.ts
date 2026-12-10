@@ -680,7 +680,7 @@ export class SaasService {
   }
 
   /**
-   * 6. Public Self-Registration for New Cyber Cafe / Print Shop (CMS Onboarding)
+   * 6. Public Self-Registration & Super Admin Creation for New Cyber Cafe / Print Shop
    */
   static async registerTenantShop(input: {
     shopName: string;
@@ -688,6 +688,11 @@ export class SaasService {
     email: string;
     password?: string;
     phone: string;
+    shopCode?: string;
+    city?: string;
+    address?: string;
+    branchName?: string;
+    tagline?: string;
     upiId?: string;
     plan?: string;
     partnerCode?: string;
@@ -695,138 +700,173 @@ export class SaasService {
     const {
       shopName,
       ownerName,
-      email,
       password = 'password123',
       phone,
+      shopCode: requestedShopCode,
+      city,
+      address,
+      branchName,
+      tagline,
       upiId,
       plan = 'PRO',
       partnerCode,
     } = input;
 
+    const cleanShopName = shopName.trim();
+    const cleanOwnerName = ownerName.trim();
+    const cleanEmail = input.email.trim().toLowerCase();
+    const cleanPhone = (phone || '').trim() || '9876543210';
+    const cleanAddress = (address || city || '').trim() || undefined;
+
     // Check if email already registered
-    const existing = await prisma.user.findUnique({ where: { email } });
+    const existing = await prisma.user.findUnique({ where: { email: cleanEmail } });
     if (existing) {
-      throw new Error(`Email ${email} is already registered. Please log in.`);
+      throw new Error(`Email ${cleanEmail} is already registered. Please log in.`);
+    }
+
+    // Resolve and validate unique Shop Code
+    let shopCode = '';
+    if (requestedShopCode && requestedShopCode.trim()) {
+      shopCode = requestedShopCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+      if (shopCode.length < 3) {
+        throw new Error('Shop Code must be at least 3 alphanumeric characters.');
+      }
+      const existingShop = await prisma.shop.findFirst({ where: { shopCode } });
+      if (existingShop) {
+        throw new Error(`Shop Code "${shopCode}" is already taken. Please choose another.`);
+      }
+    } else {
+      const prefix = cleanShopName.slice(0, 4).toUpperCase().replace(/[^A-Z]/g, 'X').padEnd(2, 'X');
+      shopCode = `${prefix}-${Math.floor(10 + Math.random() * 90)}`;
+      for (let i = 0; i < 5; i++) {
+        const collision = await prisma.shop.findFirst({ where: { shopCode } });
+        if (!collision) break;
+        shopCode = `${prefix}-${Math.floor(100 + Math.random() * 900)}`;
+      }
     }
 
     // Check optional partner
     let partnerId: string | undefined = undefined;
-    if (partnerCode) {
+    if (partnerCode && partnerCode.trim()) {
       const partner = await prisma.partner.findUnique({
-        where: { partnerCode: partnerCode.toUpperCase() },
+        where: { partnerCode: partnerCode.trim().toUpperCase() },
       });
       if (partner) {
         partnerId = partner.id;
       }
     }
 
-    const slug =
-      shopName.toLowerCase().replace(/[^a-z0-9]/g, '-') +
-      '-' +
-      Math.floor(100 + Math.random() * 900);
-    const shopCode =
-      shopName.slice(0, 4).toUpperCase().replace(/[^A-Z]/g, 'X') +
-      '-' +
-      Math.floor(10 + Math.random() * 90);
+    const baseSlug = cleanShopName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'shop';
+    const slug = `${baseSlug}-${Math.floor(100 + Math.random() * 900)}`;
+    const passwordHash = await bcrypt.hash(password.trim(), 10);
 
-    // 1. Create Tenant
-    const tenant = await prisma.tenant.create({
-      data: {
-        name: shopName,
-        slug,
-        plan: plan.toUpperCase(),
-        status: 'ACTIVE',
-        partnerId,
-      },
-    });
-
-    // 2. Create Shop
-    const shop = await prisma.shop.create({
-      data: {
-        tenantId: tenant.id,
-        name: shopName,
-        shopCode,
-        tagline: 'Fast Printing, Photo Studio & Online Forms',
-        accentColor: '#2563EB',
-        upiId: upiId || `${shopCode.toLowerCase()}@upi`,
-        isActive: true,
-      },
-    });
-
-    // 3. Create Branch
-    const branch = await prisma.branch.create({
-      data: {
-        shopId: shop.id,
-        name: 'Main Counter',
-        phone,
-        isOnline: true,
-      },
-    });
-
-    // 4. Default Pricing Rules
-    await prisma.pricingRule.createMany({
-      data: [
-        {
-          branchId: branch.id,
-          paperSize: 'A4',
-          colorMode: 'BW',
-          isDuplex: false,
-          pricePerPage: 2.0,
-          bindingPrice: 30.0,
+    const { tenant, shop, branch, user } = await prisma.$transaction(async (tx) => {
+      // 1. Create Tenant
+      const createdTenant = await tx.tenant.create({
+        data: {
+          name: cleanShopName,
+          slug,
+          plan: plan.toUpperCase(),
+          status: 'ACTIVE',
+          partnerId,
         },
-        {
-          branchId: branch.id,
-          paperSize: 'A4',
-          colorMode: 'BW',
+      });
+
+      // 2. Create Shop
+      const createdShop = await tx.shop.create({
+        data: {
+          tenantId: createdTenant.id,
+          name: cleanShopName,
+          shopCode,
+          tagline: tagline?.trim() || 'Fast Printing, Photo Studio & Online Forms',
+          accentColor: '#2563EB',
+          upiId: upiId?.trim() || `${shopCode.toLowerCase()}@upi`,
+          isActive: true,
+        },
+      });
+
+      // 3. Create Branch
+      const createdBranch = await tx.branch.create({
+        data: {
+          shopId: createdShop.id,
+          name: branchName?.trim() || 'Main Counter',
+          address: cleanAddress,
+          phone: cleanPhone,
+          isOnline: true,
+        },
+      });
+
+      // 4. Default Pricing Rules
+      await tx.pricingRule.createMany({
+        data: [
+          {
+            branchId: createdBranch.id,
+            paperSize: 'A4',
+            colorMode: 'BW',
+            isDuplex: false,
+            pricePerPage: 2.0,
+            bindingPrice: 30.0,
+          },
+          {
+            branchId: createdBranch.id,
+            paperSize: 'A4',
+            colorMode: 'BW',
+            isDuplex: true,
+            pricePerPage: 3.0,
+            bindingPrice: 30.0,
+          },
+          {
+            branchId: createdBranch.id,
+            paperSize: 'A4',
+            colorMode: 'COLOR',
+            isDuplex: false,
+            pricePerPage: 10.0,
+            bindingPrice: 30.0,
+          },
+          {
+            branchId: createdBranch.id,
+            paperSize: 'PHOTO_4X6',
+            colorMode: 'COLOR',
+            isDuplex: false,
+            pricePerPage: 40.0,
+            bindingPrice: 0.0,
+          },
+        ],
+      });
+
+      // 5. Default Printer
+      await tx.printer.create({
+        data: {
+          shopId: createdShop.id,
+          branchId: createdBranch.id,
+          name: 'High Speed Laser Spooler',
+          model: 'Universal Heavy Duty Spooler',
+          type: 'LASER',
+          isColor: false,
           isDuplex: true,
-          pricePerPage: 3.0,
-          bindingPrice: 30.0,
+          supportedPapers: 'A4,A3,Legal',
+          isOnline: true,
         },
-        {
-          branchId: branch.id,
-          paperSize: 'A4',
-          colorMode: 'COLOR',
-          isDuplex: false,
-          pricePerPage: 10.0,
-          bindingPrice: 30.0,
-        },
-        {
-          branchId: branch.id,
-          paperSize: 'PHOTO_4X6',
-          colorMode: 'COLOR',
-          isDuplex: false,
-          pricePerPage: 40.0,
-          bindingPrice: 0.0,
-        },
-      ],
-    });
+      });
 
-    // 5. Default Printer
-    await prisma.printer.create({
-      data: {
-        shopId: shop.id,
-        branchId: branch.id,
-        name: 'High Speed Laser Spooler',
-        model: 'Universal Heavy Duty Spooler',
-        type: 'LASER',
-        isColor: false,
-        isDuplex: true,
-        supportedPapers: 'A4,A3,Legal',
-        isOnline: true,
-      },
-    });
+      // 6. User Account
+      const createdUser = await tx.user.create({
+        data: {
+          tenantId: createdTenant.id,
+          branchId: createdBranch.id,
+          email: cleanEmail,
+          passwordHash,
+          fullName: cleanOwnerName,
+          role: 'SHOP_OWNER',
+        },
+      });
 
-    // 6. User Account
-    const passwordHash = await bcrypt.hash(password, 10);
-    const user = await prisma.user.create({
-      data: {
-        tenantId: tenant.id,
-        branchId: branch.id,
-        email,
-        passwordHash,
-        fullName: ownerName,
-        role: 'SHOP_OWNER',
-      },
+      return {
+        tenant: createdTenant,
+        shop: createdShop,
+        branch: createdBranch,
+        user: createdUser,
+      };
     });
 
     const token = jwt.sign(
@@ -842,6 +882,13 @@ export class SaasService {
 
     return {
       token,
+      tenant: {
+        id: tenant.id,
+        name: tenant.name,
+        slug: tenant.slug,
+        plan: tenant.plan,
+        status: tenant.status,
+      },
       user: {
         id: user.id,
         email: user.email,
@@ -857,6 +904,12 @@ export class SaasService {
         name: shop.name,
         shopCode: shop.shopCode,
         upiId: shop.upiId,
+      },
+      branch: {
+        id: branch.id,
+        name: branch.name,
+        address: branch.address,
+        phone: branch.phone,
       },
     };
   }

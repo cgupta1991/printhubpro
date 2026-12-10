@@ -31,6 +31,15 @@ export class SaasController {
               branches: true,
             },
           },
+          users: {
+            select: {
+              id: true,
+              email: true,
+              fullName: true,
+              role: true,
+            },
+            orderBy: { createdAt: 'asc' },
+          },
           partner: true,
         },
         orderBy: { createdAt: 'desc' },
@@ -38,6 +47,85 @@ export class SaasController {
       return res.json({ success: true, data: tenants });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  /**
+   * Super Admin: Create New Tenant, Shop, Branch & Owner Account
+   */
+  static async createTenant(req: Request, res: Response) {
+    try {
+      const {
+        shopName,
+        shopCode,
+        ownerName,
+        email,
+        password,
+        phone,
+        city,
+        address,
+        branchName,
+        tagline,
+        upiId,
+        plan,
+        partnerCode,
+      } = req.body;
+
+      if (!shopName?.trim() || !ownerName?.trim() || !email?.trim() || !password?.trim()) {
+        return res.status(400).json({
+          success: false,
+          error: 'Shop Name, Owner Name, Email, and Password are required.',
+        });
+      }
+
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+        return res.status(400).json({
+          success: false,
+          error: 'Please enter a valid owner email address.',
+        });
+      }
+
+      if (password.trim().length < 6) {
+        return res.status(400).json({
+          success: false,
+          error: 'Owner password must be at least 6 characters.',
+        });
+      }
+
+      const result = await SaasService.registerTenantShop({
+        shopName,
+        shopCode,
+        ownerName,
+        email,
+        password,
+        phone: phone || '9876543210',
+        city,
+        address,
+        branchName,
+        tagline,
+        upiId,
+        plan: plan || 'TRIAL',
+        partnerCode,
+      });
+
+      try {
+        const cms = await SaasController.loadSyncedCms();
+        SaasController.appendAuditEntry(
+          cms,
+          'SHOP_CREATED',
+          `${result.shop.shopCode} (${result.shop.name}) - ${result.user.email}`,
+          (req as any).user?.email || 'root@printhubpro.in'
+        );
+        await SaasController.saveSyncedCms(cms);
+      } catch (_) {}
+
+      return res.status(201).json({
+        success: true,
+        message: 'Shop & Owner account created successfully!',
+        data: result,
+      });
+    } catch (err: any) {
+      return res.status(400).json({ success: false, error: err.message });
     }
   }
 

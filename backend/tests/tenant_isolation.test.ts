@@ -201,4 +201,84 @@ describe('Print Hub Pro — Core Foundation & Tenant Isolation', () => {
     });
     expect(shop2Login.status).toBe(200);
   });
+
+  it('6. POST /api/v1/saas/superadmin/tenants creates shop, branch, and owner login in DB (SUPER_ADMIN only)', async () => {
+    const unauth = await request(app)
+      .post('/api/v1/saas/superadmin/tenants')
+      .send({
+        shopName: 'Unauthorized Shop',
+        ownerName: 'Unauth Owner',
+        email: 'unauth@shop.local',
+        password: 'password123',
+      });
+    expect(unauth.status).toBe(401);
+
+    const forbidden = await request(app)
+      .post('/api/v1/saas/superadmin/tenants')
+      .set('Authorization', `Bearer ${tokenTenant1}`)
+      .send({
+        shopName: 'Forbidden Shop',
+        ownerName: 'Forbidden Owner',
+        email: 'forbidden@shop.local',
+        password: 'password123',
+      });
+    expect(forbidden.status).toBe(403);
+
+    const adminLogin = await request(app).post('/api/v1/auth/login').send({
+      email: 'admin_test@printhub.local',
+      password: 'admin123',
+    });
+    const adminToken = adminLogin.body.data.token;
+
+    const createRes = await request(app)
+      .post('/api/v1/saas/superadmin/tenants')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        shopName: 'Anand Xerox Center',
+        shopCode: 'ANAND-99',
+        ownerName: 'Anand Kumar',
+        email: 'anand99@xerox.local',
+        password: 'anandpass99',
+        phone: '+91 98765 43210',
+        address: 'Boring Road, Patna',
+        upiId: 'anand99@okaxis',
+        plan: 'PRO',
+      });
+
+    expect(createRes.status).toBe(201);
+    expect(createRes.body.success).toBe(true);
+    expect(createRes.body.data.shop.shopCode).toBe('ANAND-99');
+    expect(createRes.body.data.shop.upiId).toBe('anand99@okaxis');
+    expect(createRes.body.data.user.email).toBe('anand99@xerox.local');
+    expect(createRes.body.data.branch.address).toBe('Boring Road, Patna');
+
+    // Newly created owner can log in immediately
+    const ownerLogin = await request(app).post('/api/v1/auth/login').send({
+      email: 'anand99@xerox.local',
+      password: 'anandpass99',
+    });
+    expect(ownerLogin.status).toBe(200);
+    expect(ownerLogin.body.data.user.shopCode).toBe('ANAND-99');
+
+    // Super Admin list returns owner metadata without passwordHash
+    const listRes = await request(app).get('/api/v1/saas/superadmin/tenants');
+    expect(listRes.status).toBe(200);
+    const createdTenant = listRes.body.data.find((t: any) => t.shops?.[0]?.shopCode === 'ANAND-99');
+    expect(createdTenant).toBeTruthy();
+    expect(createdTenant.users?.[0]?.email).toBe('anand99@xerox.local');
+    expect(createdTenant.users?.[0]?.passwordHash).toBeUndefined();
+
+    // Duplicate shopCode rejected cleanly
+    const dupRes = await request(app)
+      .post('/api/v1/saas/superadmin/tenants')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        shopName: 'Duplicate Shop',
+        shopCode: 'ANAND-99',
+        ownerName: 'Other Owner',
+        email: 'other99@xerox.local',
+        password: 'password123',
+      });
+    expect(dupRes.status).toBe(400);
+  });
 });
