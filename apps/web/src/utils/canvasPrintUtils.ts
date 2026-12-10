@@ -1,0 +1,1856 @@
+// Shared Canvas & Physical Print Calibration Utilities (Exact 300 DPI Physical Dimensions)
+
+export const MM_TO_PX_300DPI = 300 / 25.4; // ~11.8110236 px per mm
+export const ID_CARD_CR80_MM = { width: 85.6, height: 53.98 }; // ISO/IEC 7810 ID-1 (Aadhaar / PAN / DL)
+export const ID_CARD_CR80_PX_300DPI = {
+  width: Math.round(ID_CARD_CR80_MM.width * MM_TO_PX_300DPI), // 1011 px
+  height: Math.round(ID_CARD_CR80_MM.height * MM_TO_PX_300DPI), // 638 px
+};
+
+export interface PhysicalPaperDimensions {
+  widthMm: number;
+  heightMm: number;
+  widthPx: number;
+  heightPx: number;
+  label: string;
+}
+
+const BASE_PAPER_MM: Record<string, { w: number; h: number; label: string }> = {
+  A4: { w: 210, h: 297, label: 'A4 (210 × 297 mm)' },
+  LEGAL: { w: 215.9, h: 355.6, label: 'Legal (216 × 356 mm)' },
+  A3: { w: 297, h: 420, label: 'A3 (297 × 420 mm)' },
+  LETTER: { w: 215.9, h: 279.4, label: 'Letter (216 × 279 mm)' },
+  PHOTO_4X6: { w: 101.6, h: 152.4, label: 'Photo 4×6 (102 × 152 mm)' },
+  PHOTO_5X7: { w: 127, h: 177.8, label: 'Photo 5×7 (127 × 178 mm)' },
+  PVC_CARD: { w: 85.6, h: 53.98, label: 'CR-80 Card (85.6 × 54 mm)' },
+};
+
+export type PassportPhotoSizeId = '2X2_INCH' | '35X45_MM' | '20X25_MM';
+
+export interface PassportPhotoSpec {
+  id: PassportPhotoSizeId;
+  label: string;
+  shortLabel: string;
+  widthMm: number;
+  heightMm: number;
+  widthPx: number;
+  heightPx: number;
+}
+
+export const PASSPORT_PHOTO_SPECS: Record<PassportPhotoSizeId, PassportPhotoSpec> = {
+  '2X2_INCH': {
+    id: '2X2_INCH',
+    label: '2×2 Inch (50.8 × 50.8 mm)',
+    shortLabel: '2×2 Inch',
+    widthMm: 50.8,
+    heightMm: 50.8,
+    widthPx: 600,
+    heightPx: 600,
+  },
+  '35X45_MM': {
+    id: '35X45_MM',
+    label: '35×45 mm (Indian Std)',
+    shortLabel: '35×45 mm',
+    widthMm: 35,
+    heightMm: 45,
+    widthPx: 413,
+    heightPx: 531,
+  },
+  '20X25_MM': {
+    id: '20X25_MM',
+    label: '20×25 mm (Stamp Size)',
+    shortLabel: '20×25 mm',
+    widthMm: 20,
+    heightMm: 25,
+    widthPx: 236,
+    heightPx: 295,
+  },
+};
+
+export interface PassportGridLayout {
+  paperSize: string;
+  orientation: 'portrait' | 'landscape';
+  sheetW: number;
+  sheetH: number;
+  photoW: number;
+  photoH: number;
+  cols: number;
+  rows: number;
+  maxPhotos: number;
+  activeCount: number;
+  usedCols: number;
+  usedRows: number;
+  gapX: number;
+  gapY: number;
+  startX: number;
+  startY: number;
+  showHeaderFooter: boolean;
+  presets: number[];
+}
+
+/**
+ * Computes exact @300 DPI passport photo tiling for any paper size & photo dimensions.
+ * Guarantees exact physical dimensions (e.g. 600x600 px = exact 2x2 inches) with auto orientation on 4x6 35x45mm.
+ */
+export function computePassportGridSpec(
+  paperSize: string,
+  photoSizeId: PassportPhotoSizeId = '2X2_INCH',
+  requestedCount?: number
+): PassportGridLayout {
+  const key = (paperSize || 'PHOTO_4X6').toUpperCase();
+  const spec = PASSPORT_PHOTO_SPECS[photoSizeId] || PASSPORT_PHOTO_SPECS['2X2_INCH'];
+  const photoW = spec.widthPx;
+  const photoH = spec.heightPx;
+
+  const evalOrientation = (ori: 'portrait' | 'landscape') => {
+    const dim = getPhysicalPaper300Dpi(key, ori);
+    const sW = dim.widthPx;
+    const sH = dim.heightPx;
+    const minMarginX = sW <= 1300 ? 0 : 45;
+    const minMarginY = photoH >= 580 && sH <= 1900 ? 0 : sH <= 1300 ? 18 : 95;
+    const minGap = sW <= 1300 && photoW >= 580 ? 0 : 18;
+
+    const cols = Math.max(1, Math.floor((sW - 2 * minMarginX + minGap) / (photoW + minGap)));
+    const rows = Math.max(1, Math.floor((sH - 2 * minMarginY + minGap) / (photoH + minGap)));
+    return { ori, sW, sH, cols, rows, maxPhotos: cols * rows };
+  };
+
+  const port = evalOrientation('portrait');
+  const land = evalOrientation('landscape');
+  // Use landscape only when non-square photos strictly pack more onto that sheet (e.g. 4x6 with 35x45mm -> 8 vs 6)
+  const chosen = land.maxPhotos > port.maxPhotos ? land : port;
+
+  const { ori: orientation, sW: sheetW, sH: sheetH, cols, rows, maxPhotos } = chosen;
+  const rawCount = requestedCount && requestedCount >= 1 ? Math.min(requestedCount, maxPhotos) : maxPhotos;
+  const activeCount = Math.max(1, rawCount);
+
+  const usedCols = Math.min(cols, activeCount);
+  const usedRows = Math.max(1, Math.ceil(activeCount / cols));
+
+  const freeW = Math.max(0, sheetW - usedCols * photoW);
+  const gapX =
+    usedCols > 1
+      ? freeW < 40
+        ? Math.floor(freeW / (usedCols + 1))
+        : Math.min(48, Math.max(18, Math.floor((freeW * 0.4) / (usedCols - 1))))
+      : 0;
+  const gridW = usedCols * photoW + (usedCols - 1) * gapX;
+  const startX = Math.max(0, Math.round((sheetW - gridW) / 2));
+
+  const freeH = Math.max(0, sheetH - usedRows * photoH);
+  const showHeaderFooter = freeH >= 220;
+  const availH = showHeaderFooter ? Math.max(0, freeH - 165) : freeH;
+  const gapY =
+    usedRows > 1
+      ? availH < 40
+        ? Math.floor(availH / (usedRows + 1))
+        : Math.min(54, Math.max(20, Math.floor((availH * 0.48) / (usedRows - 1))))
+      : 0;
+  const gridH = usedRows * photoH + (usedRows - 1) * gapY;
+  const startY = showHeaderFooter
+    ? Math.max(105, Math.round(95 + (sheetH - 165 - gridH) / 2))
+    : Math.max(0, Math.round((sheetH - gridH) / 2));
+
+  const presetSet = new Set<number>();
+  if (maxPhotos <= 6) {
+    if (cols * 1 >= 2 && cols < maxPhotos) presetSet.add(cols);
+    if (maxPhotos >= 4 && 4 < maxPhotos) presetSet.add(4);
+    presetSet.add(maxPhotos);
+  } else {
+    for (const r of [1, 2, Math.max(2, Math.floor(rows * 0.65)), rows - 1, rows]) {
+      const cnt = Math.min(maxPhotos, cols * r);
+      if (cnt >= 2) presetSet.add(cnt);
+    }
+    presetSet.add(maxPhotos);
+  }
+  const presets = Array.from(presetSet).sort((a, b) => a - b).slice(-4);
+
+  return {
+    paperSize: key,
+    orientation,
+    sheetW,
+    sheetH,
+    photoW,
+    photoH,
+    cols,
+    rows,
+    maxPhotos,
+    activeCount,
+    usedCols,
+    usedRows,
+    gapX,
+    gapY,
+    startX,
+    startY,
+    showHeaderFooter,
+    presets,
+  };
+}
+
+export function getPhysicalPaper300Dpi(
+  paperSize: string,
+  orientation: 'portrait' | 'landscape' = 'portrait'
+): PhysicalPaperDimensions {
+  const key = (paperSize || 'A4').toUpperCase();
+  const base = BASE_PAPER_MM[key] || BASE_PAPER_MM.A4;
+  const isLandscape = orientation === 'landscape';
+
+  const widthMm = isLandscape ? Math.max(base.w, base.h) : Math.min(base.w, base.h);
+  const heightMm = isLandscape ? Math.min(base.w, base.h) : Math.max(base.w, base.h);
+
+  // For PVC_CARD keep horizontal default if portrait wasn't forced
+  const finalW = key === 'PVC_CARD' && !isLandscape ? base.w : widthMm;
+  const finalH = key === 'PVC_CARD' && !isLandscape ? base.h : heightMm;
+
+  return {
+    widthMm: finalW,
+    heightMm: finalH,
+    widthPx: Math.round(finalW * MM_TO_PX_300DPI),
+    heightPx: Math.round(finalH * MM_TO_PX_300DPI),
+    label: base.label,
+  };
+}
+
+export function loadHtmlImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  });
+}
+
+/**
+ * Stamps JFIF APP0 density metadata to 300 DPI so Windows Print Drivers & PDF converters
+ * respect exact real-world physical measurements (1011x638px = exact 85.6x53.98mm).
+ */
+export async function stampJpeg300Dpi(blob: Blob): Promise<Blob> {
+  try {
+    const buf = new Uint8Array(await blob.arrayBuffer());
+    // Standard JFIF APP0 starts at offset 2: FF E0 [lenH lenL] 4A 46 49 46 00 [verH verL] [units] [xH xL] [yH yL]
+    if (
+      buf.length > 20 &&
+      buf[0] === 0xff &&
+      buf[1] === 0xd8 &&
+      buf[2] === 0xff &&
+      buf[3] === 0xe0 &&
+      buf[6] === 0x4a && // 'J'
+      buf[7] === 0x46 && // 'F'
+      buf[8] === 0x49 && // 'I'
+      buf[9] === 0x46    // 'F'
+    ) {
+      buf[13] = 1; // units: 1 = dots per inch
+      buf[14] = (300 >> 8) & 0xff;
+      buf[15] = 300 & 0xff;
+      buf[16] = (300 >> 8) & 0xff;
+      buf[17] = 300 & 0xff;
+      return new Blob([buf], { type: 'image/jpeg' });
+    }
+  } catch (_) {}
+  return blob;
+}
+
+export interface AutoCropBox {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  cropped: boolean;
+  removedAreaPercent: number;
+}
+
+/**
+ * Estimates document/card tilt angle (-16..+16 deg) via folded gradient orientation histogram.
+ * Returns counter-rotation deskew angle (e.g. -8 to straighten a +8 deg tilted doc), or 0 if straight/uncertain.
+ */
+export function estimateSkewAngleFromRgba(
+  rgba: Uint8Array | Uint8ClampedArray,
+  dw: number,
+  dh: number
+): number {
+  if (dw < 40 || dh < 40) return 0;
+  const total = dw * dh;
+  const lum1 = new Float32Array(total);
+  const lum2 = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    const p = i * 4;
+    lum1[i] = rgba[p + 3] < 20 ? -1 : 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+  }
+
+  // Two-pass separable binomial blur suppresses pixel-staircase quantization on tilted edges
+  for (let pass = 0; pass < 2; pass++) {
+    for (let y = 0; y < dh; y++) {
+      for (let x = 0; x < dw; x++) {
+        const i = y * dw + x;
+        if (lum1[i] < 0) {
+          lum2[i] = -1;
+          continue;
+        }
+        const a = lum1[y * dw + Math.max(0, x - 1)];
+        const b = lum1[i];
+        const c = lum1[y * dw + Math.min(dw - 1, x + 1)];
+        lum2[i] = a < 0 || c < 0 ? b : (a + 2 * b + c) * 0.25;
+      }
+    }
+    for (let y = 0; y < dh; y++) {
+      for (let x = 0; x < dw; x++) {
+        const i = y * dw + x;
+        if (lum2[i] < 0) {
+          lum1[i] = -1;
+          continue;
+        }
+        const a = lum2[Math.max(0, y - 1) * dw + x];
+        const b = lum2[i];
+        const c = lum2[Math.min(dh - 1, y + 1) * dw + x];
+        lum1[i] = a < 0 || c < 0 ? b : (a + 2 * b + c) * 0.25;
+      }
+    }
+  }
+
+  const bins = new Float32Array(180); // [-45..+45) in 0.5-deg steps
+  let edgeCount = 0;
+  const y0 = Math.max(2, Math.floor(dh * 0.04));
+  const y1 = Math.min(dh - 2, Math.ceil(dh * 0.96));
+  const x0 = Math.max(2, Math.floor(dw * 0.04));
+  const x1 = Math.min(dw - 2, Math.ceil(dw * 0.96));
+
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const idx = y * dw + x;
+      if (lum1[idx] < 0) continue;
+      const lL = lum1[idx - 1];
+      const lR = lum1[idx + 1];
+      const lU = lum1[idx - dw];
+      const lD = lum1[idx + dw];
+      if (lL < 0 || lR < 0 || lU < 0 || lD < 0) continue;
+      const gx = (lR - lL) * 0.5;
+      const gy = (lD - lU) * 0.5;
+      const mag = Math.hypot(gx, gy);
+      if (mag < 8) continue;
+
+      let deg = (Math.atan2(gy, gx) * 180) / Math.PI;
+      while (deg <= -45) deg += 90;
+      while (deg > 45) deg -= 90;
+      const b = Math.min(179, Math.max(0, Math.floor((deg + 45) * 2)));
+      bins[b] += mag;
+      edgeCount++;
+    }
+  }
+
+  if (edgeCount < 110) return 0;
+
+  const smooth = new Float32Array(180);
+  for (let i = 0; i < 180; i++) {
+    const g = (k: number) => bins[(i + k + 180) % 180];
+    smooth[i] = g(-2) * 0.3 + g(-1) * 0.7 + g(0) + g(1) * 0.7 + g(2) * 0.3;
+  }
+
+  const sorted = Array.from(smooth).sort((a, b) => a - b);
+  const medE = sorted[Math.floor(sorted.length / 2)] || 1;
+
+  // Peak energy around 0 deg (bins 87..93 cover -1.5..+1.5 deg)
+  let zeroE = 0;
+  for (let b = 87; b <= 93; b++) {
+    if (smooth[b] > zeroE) zeroE = smooth[b];
+  }
+
+  // Search tilt angles outside [-1.8..+1.8] deg up to +-16 deg (bins 58..86 & 94..122)
+  let bestIdx = -1;
+  let bestE = 0;
+  for (let b = 58; b <= 122; b++) {
+    if (b >= 87 && b <= 93) continue;
+    if (smooth[b] > bestE) {
+      bestE = smooth[b];
+      bestIdx = b;
+    }
+  }
+  if (bestIdx < 0) return 0;
+
+  const oppCenter = 180 - bestIdx;
+  let oppE = 0;
+  for (let d = -3; d <= 3; d++) {
+    const ob = (oppCenter + d + 180) % 180;
+    if (smooth[ob] > oppE) oppE = smooth[ob];
+  }
+
+  if (bestE > medE * 2.8 && bestE > zeroE * 1.45 && bestE > oppE * 1.35) {
+    let wSum = 0;
+    let wAng = 0;
+    for (let d = -3; d <= 3; d++) {
+      const b = bestIdx + d;
+      if (b >= 56 && b <= 124) {
+        const ang = (b + 0.5) / 2 - 45;
+        wSum += bins[b];
+        wAng += ang * bins[b];
+      }
+    }
+    const tiltDeg = wSum > 0 ? wAng / wSum : (bestIdx + 0.5) / 2 - 45;
+    return Math.round(-tiltDeg * 2) / 2;
+  }
+  return 0;
+}
+
+/**
+ * Trims leftover transparent rotation triangles inside an already-rotated RGBA image
+ * to produce the tightest opaque edge-to-edge rectangle with zero blank corner wedges.
+ */
+export function computeOpaqueInscribedBoxFromRgba(
+  rgba: Uint8Array | Uint8ClampedArray,
+  pw: number,
+  ph: number,
+  origW: number,
+  origH: number
+): AutoCropBox {
+  const isOpaqueEdgeRow = (y: number, a0: number, a1: number) => {
+    let trans = 0;
+    const span = a1 - a0 + 1;
+    for (let x = a0; x <= a1; x++) {
+      if (rgba[(y * pw + x) * 4 + 3] < 210) trans++;
+    }
+    return trans / Math.max(1, span);
+  };
+  const isOpaqueEdgeCol = (x: number, b0: number, b1: number) => {
+    let trans = 0;
+    const span = b1 - b0 + 1;
+    for (let y = b0; y <= b1; y++) {
+      if (rgba[(y * pw + x) * 4 + 3] < 210) trans++;
+    }
+    return trans / Math.max(1, span);
+  };
+
+  let x0 = 0;
+  let x1 = pw - 1;
+  let y0 = 0;
+  let y1 = ph - 1;
+  if (
+    Math.max(
+      isOpaqueEdgeRow(y0, x0, x1),
+      isOpaqueEdgeRow(y1, x0, x1),
+      isOpaqueEdgeCol(x0, y0, y1),
+      isOpaqueEdgeCol(x1, y0, y1)
+    ) <= 0.015
+  ) {
+    return { sx: 0, sy: 0, sw: origW, sh: origH, cropped: false, removedAreaPercent: 0 };
+  }
+
+  while (x1 - x0 > pw * 0.35 && y1 - y0 > ph * 0.35) {
+    const rTop = isOpaqueEdgeRow(y0, x0, x1);
+    const rBot = isOpaqueEdgeRow(y1, x0, x1);
+    const rLeft = isOpaqueEdgeCol(x0, y0, y1);
+    const rRight = isOpaqueEdgeCol(x1, y0, y1);
+    const mx = Math.max(rTop, rBot, rLeft, rRight);
+    if (mx <= 0.015) break;
+    if (rTop >= mx) y0++;
+    else if (rBot >= mx) y1--;
+    else if (rLeft >= mx) x0++;
+    else x1--;
+  }
+
+  const sx = Math.min(origW - 10, Math.max(0, Math.ceil((x0 * origW) / pw) + 1));
+  const sy = Math.min(origH - 10, Math.max(0, Math.ceil((y0 * origH) / ph) + 1));
+  const ex = Math.max(sx + 10, Math.min(origW, Math.floor(((x1 + 1) * origW) / pw) - 1));
+  const ey = Math.max(sy + 10, Math.min(origH, Math.floor(((y1 + 1) * origH) / ph) - 1));
+  const sw = ex - sx;
+  const sh = ey - sy;
+  if (sw < origW * 0.35 || sh < origH * 0.35) {
+    return { sx: 0, sy: 0, sw: origW, sh: origH, cropped: false, removedAreaPercent: 0 };
+  }
+  const removedAreaPercent = Math.max(0, Math.round((1 - (sw * sh) / (origW * origH)) * 100));
+  return { sx, sy, sw, sh, cropped: removedAreaPercent >= 2, removedAreaPercent };
+}
+
+/**
+ * Pure RGBA Smart Auto-Crop Engine:
+ * Stage 1: Border-zone sampling + 4-connected BFS flood-fill removes any unwanted outer surface
+ *          (wooden desk, bedsheet, floor, solid borders, screenshot chrome, or rotated diamond margin).
+ * Stage 2: Inner uniform white/black scanner margin & mobile chrome peel.
+ * Stage 3: 2-palette outer-border surround isolation for light tables, marble, & colored cards.
+ */
+export function computeAutoCropBoxFromRgba(
+  rgba: Uint8Array | Uint8ClampedArray,
+  dw: number,
+  dh: number,
+  origW: number = dw,
+  origH: number = dh
+): AutoCropBox {
+  if (dw < 16 || dh < 16 || origW < 16 || origH < 16) {
+    return { sx: 0, sy: 0, sw: origW, sh: origH, cropped: false, removedAreaPercent: 0 };
+  }
+
+  const totalPixels = dw * dh;
+  const lum = new Float32Array(totalPixels);
+  const grad = new Float32Array(totalPixels);
+
+  for (let i = 0; i < totalPixels; i++) {
+    const p = i * 4;
+    lum[i] = 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+  }
+
+  for (let y = 0; y < dh; y++) {
+    const yPrev = Math.max(0, y - 1);
+    const yNext = Math.min(dh - 1, y + 1);
+    for (let x = 0; x < dw; x++) {
+      const idx = y * dw + x;
+      if (rgba[idx * 4 + 3] < 20) {
+        grad[idx] = 0;
+        continue;
+      }
+      const xPrev = Math.max(0, x - 1);
+      const xNext = Math.min(dw - 1, x + 1);
+      const pL = (y * dw + xPrev) * 4;
+      const pR = (y * dw + xNext) * 4;
+      const pU = (yPrev * dw + x) * 4;
+      const pD = (yNext * dw + x) * 4;
+      const gx =
+        rgba[pL + 3] < 20 || rgba[pR + 3] < 20
+          ? 0
+          : (Math.abs(rgba[pR] - rgba[pL]) +
+              Math.abs(rgba[pR + 1] - rgba[pL + 1]) +
+              Math.abs(rgba[pR + 2] - rgba[pL + 2])) /
+            3;
+      const gy =
+        rgba[pU + 3] < 20 || rgba[pD + 3] < 20
+          ? 0
+          : (Math.abs(rgba[pD] - rgba[pU]) +
+              Math.abs(rgba[pD + 1] - rgba[pU + 1]) +
+              Math.abs(rgba[pD + 2] - rgba[pU + 2])) /
+            3;
+      grad[idx] = (gx + gy) * 0.5;
+    }
+  }
+
+  const bgColorDist = (r1: number, g1: number, b1: number, r2: number, g2: number, b2: number) => {
+    const lum1 = 0.299 * r1 + 0.587 * g1 + 0.114 * b1;
+    const lum2 = 0.299 * r2 + 0.587 * g2 + 0.114 * b2;
+    const dLum = Math.abs(lum1 - lum2);
+    const dChroma = Math.hypot((r1 - g1) - (r2 - g2), (g1 - b1) - (g2 - b2));
+    return dChroma * 0.85 + dLum * 0.65;
+  };
+
+  // Sample 8 perimeter zones — if rotated transparent corners exist, ray-march inward to actual opaque diamond border
+  const ps = Math.max(4, Math.min(16, Math.round(Math.min(dw, dh) * 0.065)));
+  const rawAnchors = [
+    { ax: ps * 0.5, ay: ps * 0.5 },
+    { ax: dw - ps * 0.5, ay: ps * 0.5 },
+    { ax: ps * 0.5, ay: dh - ps * 0.5 },
+    { ax: dw - ps * 0.5, ay: dh - ps * 0.5 },
+    { ax: dw * 0.5, ay: ps * 0.5 },
+    { ax: dw * 0.5, ay: dh - ps * 0.5 },
+    { ax: ps * 0.5, ay: dh * 0.5 },
+    { ax: dw - ps * 0.5, ay: dh * 0.5 },
+  ];
+  const zonesRects = rawAnchors.map(({ ax, ay }) => {
+    const dirX = dw * 0.5 - ax;
+    const dirY = dh * 0.5 - ay;
+    const steps = 28;
+    let cx = ax;
+    let cy = ay;
+    for (let s = 0; s <= steps; s++) {
+      const tx = Math.min(dw - 1, Math.max(0, Math.round(ax + (dirX * s) / steps)));
+      const ty = Math.min(dh - 1, Math.max(0, Math.round(ay + (dirY * s) / steps)));
+      if (rgba[(ty * dw + tx) * 4 + 3] >= 20) {
+        cx = Math.min(dw - ps * 0.5, Math.max(ps * 0.5, tx + (dirX === 0 ? 0 : Math.sign(dirX) * ps * 0.25)));
+        cy = Math.min(dh - ps * 0.5, Math.max(ps * 0.5, ty + (dirY === 0 ? 0 : Math.sign(dirY) * ps * 0.25)));
+        break;
+      }
+    }
+    return {
+      x0: Math.max(0, Math.round(cx - ps * 0.5)),
+      y0: Math.max(0, Math.round(cy - ps * 0.5)),
+      x1: Math.min(dw, Math.round(cx + ps * 0.5)),
+      y1: Math.min(dh, Math.round(cy + ps * 0.5)),
+    };
+  });
+
+  interface PerimeterZone {
+    cx: number;
+    cy: number;
+    r: number;
+    g: number;
+    b: number;
+    zoneTol: number;
+    stepTol: number;
+    isClean: boolean;
+  }
+
+  const zones: PerimeterZone[] = zonesRects.map((rect) => {
+    const rs: number[] = [];
+    const gs: number[] = [];
+    const bs: number[] = [];
+    let highGradCount = 0;
+    let total = 0;
+
+    for (let y = rect.y0; y < rect.y1; y++) {
+      for (let x = rect.x0; x < rect.x1; x++) {
+        const idx = y * dw + x;
+        const p = idx * 4;
+        if (rgba[p + 3] < 20) continue;
+        total++;
+        rs.push(rgba[p]);
+        gs.push(rgba[p + 1]);
+        bs.push(rgba[p + 2]);
+        if (grad[idx] > 28) highGradCount++;
+      }
+    }
+
+    if (rs.length < 4) {
+      return {
+        cx: (rect.x0 + rect.x1) / 2,
+        cy: (rect.y0 + rect.y1) / 2,
+        r: 255,
+        g: 255,
+        b: 255,
+        zoneTol: 44,
+        stepTol: 32,
+        isClean: false,
+      };
+    }
+
+    rs.sort((a, b) => a - b);
+    gs.sort((a, b) => a - b);
+    bs.sort((a, b) => a - b);
+    const mid = Math.floor(rs.length / 2);
+    const medR = rs[mid];
+    const medG = gs[mid];
+    const medB = bs[mid];
+
+    const devs: number[] = [];
+    for (let i = 0; i < rs.length; i++) {
+      devs.push(bgColorDist(rs[i], gs[i], bs[i], medR, medG, medB));
+    }
+    devs.sort((a, b) => a - b);
+    const mad = devs[Math.floor(devs.length / 2)] || 0;
+    const edgeRatio = highGradCount / Math.max(1, total);
+
+    const isClean = edgeRatio < 0.42 && mad < 54;
+    return {
+      cx: (rect.x0 + rect.x1) / 2,
+      cy: (rect.y0 + rect.y1) / 2,
+      r: medR,
+      g: medG,
+      b: medB,
+      zoneTol: Math.min(92, Math.max(36, 32 + mad * 2.4)),
+      stepTol: Math.min(54, Math.max(26, 22 + mad * 1.6)),
+      isClean,
+    };
+  });
+
+  // Prune isolated single-edge foreground blocks (e.g. dark coat/shirt touching bottom edge of portrait)
+  for (let zi = 0; zi < zones.length; zi++) {
+    const z = zones[zi];
+    if (!z.isClean) continue;
+    const zLum = 0.299 * z.r + 0.587 * z.g + 0.114 * z.b;
+    const zSat = Math.max(z.r, z.g, z.b) - Math.min(z.r, z.g, z.b);
+    if ((zLum > 218 || zLum < 38) && zSat < 22) continue;
+    const hasPeer = zones.some(
+      (o, oi) =>
+        oi !== zi &&
+        o.isClean &&
+        bgColorDist(z.r, z.g, z.b, o.r, o.g, o.b) <= 58
+    );
+    if (!hasPeer) z.isClean = false;
+  }
+
+  const cleanZones = zones.filter((z) => z.isClean);
+  const bgMask = new Uint8Array(totalPixels);
+  const ownerZone = new Int8Array(totalPixels).fill(-1);
+  const queueX: number[] = [];
+  const queueY: number[] = [];
+  let qHead = 0;
+
+  if (cleanZones.length >= 2) {
+    const pickZoneForEdge = (x: number, y: number): number => {
+      let bestIdx = -1;
+      let bestScore = Infinity;
+      const p = (y * dw + x) * 4;
+      for (let zi = 0; zi < zones.length; zi++) {
+        const z = zones[zi];
+        if (!z.isClean) continue;
+        const cDist = rgba[p + 3] < 20 ? 0 : bgColorDist(rgba[p], rgba[p + 1], rgba[p + 2], z.r, z.g, z.b);
+        if (cDist <= z.zoneTol) {
+          const score = cDist + Math.hypot(x - z.cx, y - z.cy) * 0.2;
+          if (score < bestScore) {
+            bestScore = score;
+            bestIdx = zi;
+          }
+        }
+      }
+      return bestIdx;
+    };
+
+    const trySeed = (x: number, y: number) => {
+      const idx = y * dw + x;
+      if (bgMask[idx] === 1) return;
+      const p = idx * 4;
+      if (rgba[p + 3] < 20) {
+        bgMask[idx] = 1;
+        return;
+      }
+      if (grad[idx] > 38) return;
+      const zi = pickZoneForEdge(x, y);
+      if (zi >= 0) {
+        bgMask[idx] = 1;
+        ownerZone[idx] = zi;
+        queueX.push(x);
+        queueY.push(y);
+      }
+    };
+
+    for (let x = 0; x < dw; x++) {
+      trySeed(x, 0);
+      trySeed(x, dh - 1);
+    }
+    for (let y = 1; y < dh - 1; y++) {
+      trySeed(0, y);
+      trySeed(dw - 1, y);
+    }
+
+    // Seed any opaque perimeter pixel bordering rotated transparent padding
+    const dirs4 = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    for (let y = 0; y < dh; y++) {
+      for (let x = 0; x < dw; x++) {
+        const idx = y * dw + x;
+        if (rgba[idx * 4 + 3] >= 20) continue;
+        bgMask[idx] = 1;
+        for (const [dx, dy] of dirs4) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx >= 0 && nx < dw && ny >= 0 && ny < dh && rgba[(ny * dw + nx) * 4 + 3] >= 20) {
+            trySeed(nx, ny);
+          }
+        }
+      }
+    }
+
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+
+    while (qHead < queueX.length) {
+      const cx = queueX[qHead];
+      const cy = queueY[qHead];
+      qHead++;
+
+      const cIdx = cy * dw + cx;
+      const cp = cIdx * 4;
+      const zi = ownerZone[cIdx];
+      const z = zones[Math.max(0, zi)];
+
+      for (const [dx, dy] of dirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || nx >= dw || ny < 0 || ny >= dh) continue;
+        const nIdx = ny * dw + nx;
+        if (bgMask[nIdx] !== 0) continue;
+
+        const np = nIdx * 4;
+        if (rgba[np + 3] < 20) {
+          bgMask[nIdx] = 1;
+          ownerZone[nIdx] = zi;
+          queueX.push(nx);
+          queueY.push(ny);
+          continue;
+        }
+
+        if (grad[nIdx] > 38) continue;
+        if (bgColorDist(rgba[np], rgba[np + 1], rgba[np + 2], z.r, z.g, z.b) > z.zoneTol) continue;
+
+        const distStep =
+          rgba[cp + 3] < 20
+            ? 0
+            : bgColorDist(rgba[np], rgba[np + 1], rgba[np + 2], rgba[cp], rgba[cp + 1], rgba[cp + 2]);
+        if (distStep > z.stepTol) continue;
+
+        bgMask[nIdx] = 1;
+        ownerZone[nIdx] = zi;
+        queueX.push(nx);
+        queueY.push(ny);
+      }
+    }
+  }
+
+  const rowFg = new Int32Array(dh);
+  const colFg = new Int32Array(dw);
+  for (let y = 0; y < dh; y++) {
+    for (let x = 0; x < dw; x++) {
+      const idx = y * dw + x;
+      if (bgMask[idx] === 0 && rgba[idx * 4 + 3] >= 20) {
+        rowFg[y]++;
+        colFg[x]++;
+      }
+    }
+  }
+
+  // Outlier-resilient edge trim: step inward to contiguous foreground body (>=3% span),
+  // skip isolated tiny corner dust specks (<1.5% total foreground separated by empty gap),
+  // then step back smoothly while foreground pixels touch the body (preserves angled card corners!)
+  const minColBody = Math.max(3, Math.round(dh * 0.03));
+  const minRowBody = Math.max(3, Math.round(dw * 0.03));
+  let totalFgCount = 0;
+  for (let x = 0; x < dw; x++) totalFgCount += colFg[x];
+
+  const findEdge = (arr: Int32Array, len: number, bodyThresh: number, fromStart: boolean): number => {
+    let idx = fromStart ? 0 : len - 1;
+    const step = fromStart ? 1 : -1;
+    const edgeLimit = fromStart ? Math.floor(len * 0.42) : Math.ceil(len * 0.58);
+    while (fromStart ? idx < len - 1 : idx > 0) {
+      while ((fromStart ? idx < len - 1 : idx > 0) && arr[idx] < bodyThresh) idx += step;
+      if (fromStart ? idx >= edgeLimit : idx <= edgeLimit) break;
+
+      // Measure contiguous island mass before next empty gap (>=2 empty slots)
+      let scan = idx;
+      let runMass = 0;
+      let emptyStreak = 0;
+      let hitGap = false;
+      while (fromStart ? scan < len : scan >= 0) {
+        if (arr[scan] >= 1) {
+          runMass += arr[scan];
+          emptyStreak = 0;
+        } else {
+          emptyStreak++;
+          if (emptyStreak >= 2) {
+            hitGap = true;
+            break;
+          }
+        }
+        scan += step;
+      }
+
+      if (hitGap && (fromStart ? scan < len * 0.35 : scan > len * 0.65) && runMass < totalFgCount * 0.015) {
+        idx = scan;
+        continue;
+      }
+      break;
+    }
+    while ((fromStart ? idx > 0 : idx < len - 1) && arr[idx - step] >= 1) idx -= step;
+    return idx;
+  };
+
+  let minX = findEdge(colFg, dw, minColBody, true);
+  let maxX = Math.max(minX, findEdge(colFg, dw, minColBody, false));
+  let minY = findEdge(rowFg, dh, minRowBody, true);
+  let maxY = Math.max(minY, findEdge(rowFg, dh, minRowBody, false));
+
+  // Stage 2: Peel remaining off-white or dark scanner/screenshot bars (including mobile status/nav chrome)
+  const checkUniformRowOrCol = (
+    isRow: boolean,
+    pos: number,
+    a0: number,
+    a1: number,
+    isWhite: boolean
+  ): boolean => {
+    let fg = 0;
+    const span = a1 - a0 + 1;
+    const allowedSpecks = Math.max(1, Math.floor(span * 0.015));
+    for (let t = a0; t <= a1; t++) {
+      const idx = isRow ? pos * dw + t : t * dw + pos;
+      const p = idx * 4;
+      if (rgba[p + 3] < 20) continue;
+      const sat = Math.max(Math.abs(rgba[p] - rgba[p + 1]), Math.abs(rgba[p + 1] - rgba[p + 2]));
+      const isMatchBg = isWhite ? lum[idx] > 212 && sat < 22 : lum[idx] < 40 && sat < 24;
+      if (!isMatchBg) fg++;
+      if (fg > allowedSpecks) return false;
+    }
+    return true;
+  };
+
+  // Handle mobile phone screenshots (9:16 status/nav bar icons sitting above empty letterbox margins)
+  const findUniformBandPastChrome = (fromTop: boolean, isWhite: boolean): number | null => {
+    const chromeMax = Math.min(Math.floor(dh * 0.09), Math.floor((maxY - minY) * 0.25));
+    const minBand = Math.max(8, Math.round(dh * 0.04));
+    let consecUniform = 0;
+    let maxHeaderNonBg = 0;
+    const totalLimit = chromeMax + minBand;
+    for (let step = 0; step < totalLimit; step++) {
+      const y = fromTop ? minY + step : maxY - step;
+      let nonBg = 0;
+      const span = maxX - minX + 1;
+      for (let x = minX; x <= maxX; x++) {
+        const idx = y * dw + x;
+        const p = idx * 4;
+        if (rgba[p + 3] < 20) continue;
+        const sat = Math.max(Math.abs(rgba[p] - rgba[p + 1]), Math.abs(rgba[p + 1] - rgba[p + 2]));
+        const ok = isWhite ? lum[idx] > 212 && sat < 22 : lum[idx] < 40 && sat < 24;
+        if (!ok) nonBg++;
+      }
+      if (nonBg <= Math.max(1, Math.floor(span * 0.015))) {
+        consecUniform++;
+        if (consecUniform >= minBand && maxHeaderNonBg <= span * 0.48) {
+          return y;
+        }
+      } else {
+        if (step >= chromeMax) return null;
+        consecUniform = 0;
+        if (nonBg > maxHeaderNonBg) maxHeaderNonBg = nonBg;
+      }
+    }
+    return null;
+  };
+
+  const edgeMedLum = (row: number): number => {
+    const vals: number[] = [];
+    const stride = Math.max(1, Math.floor((maxX - minX + 1) / 24));
+    for (let x = minX; x <= maxX; x += stride) {
+      if (rgba[(row * dw + x) * 4 + 3] >= 20) vals.push(lum[row * dw + x]);
+    }
+    vals.sort((a, b) => a - b);
+    return vals[Math.floor(vals.length / 2)] ?? 128;
+  };
+
+  const outerRowPolarity = (row: number, isWhite: boolean): boolean => {
+    if (minX <= 3 && maxX >= dw - 4) return true;
+    let xL = 0;
+    while (xL < dw && rgba[(row * dw + xL) * 4 + 3] < 20) xL++;
+    let xR = dw - 1;
+    while (xR >= 0 && rgba[(row * dw + xR) * 4 + 3] < 20) xR--;
+    if (xL >= xR) return true;
+    const pL = (row * dw + xL) * 4;
+    const pR = (row * dw + xR) * 4;
+    const satL = Math.max(Math.abs(rgba[pL] - rgba[pL + 1]), Math.abs(rgba[pL + 1] - rgba[pL + 2]));
+    const satR = Math.max(Math.abs(rgba[pR] - rgba[pR + 1]), Math.abs(rgba[pR + 1] - rgba[pR + 2]));
+    return isWhite
+      ? lum[row * dw + xL] > 210 && lum[row * dw + xR] > 210 && satL < 24 && satR < 24
+      : lum[row * dw + xL] < 45 && lum[row * dw + xR] < 45 && satL < 26 && satR < 26;
+  };
+
+  const cTopLum = edgeMedLum(minY);
+  const cBotLum = edgeMedLum(maxY);
+  const isTallScreenOrDarkViewer = dh / dw >= 1.45 || cTopLum < 45 || cBotLum < 45;
+  if (isTallScreenOrDarkViewer) {
+    if (minY <= Math.ceil(dh * 0.09) && cTopLum > 212 && outerRowPolarity(minY, true)) {
+      const past = findUniformBandPastChrome(true, true);
+      if (past !== null) minY = past;
+    } else if (minY <= Math.ceil(dh * 0.09) && cTopLum < 42 && outerRowPolarity(minY, false)) {
+      const past = findUniformBandPastChrome(true, false);
+      if (past !== null) minY = past;
+    }
+    if (maxY >= Math.floor(dh * 0.91) && cBotLum > 212 && outerRowPolarity(maxY, true)) {
+      const past = findUniformBandPastChrome(false, true);
+      if (past !== null) maxY = past;
+    } else if (maxY >= Math.floor(dh * 0.91) && cBotLum < 42 && outerRowPolarity(maxY, false)) {
+      const past = findUniformBandPastChrome(false, false);
+      if (past !== null) maxY = past;
+    }
+  }
+
+  const reTopLum = edgeMedLum(minY);
+  const reBotLum = edgeMedLum(maxY);
+  if ((reTopLum > 212 && outerRowPolarity(minY, true)) || (reBotLum > 212 && outerRowPolarity(maxY, true))) {
+    while (minY < maxY - 10 && outerRowPolarity(minY, true) && checkUniformRowOrCol(true, minY, minX, maxX, true)) minY++;
+    while (maxY > minY + 10 && outerRowPolarity(maxY, true) && checkUniformRowOrCol(true, maxY, minX, maxX, true)) maxY--;
+    if (minY <= 3 && maxY >= dh - 4) {
+      while (minX < maxX - 10 && checkUniformRowOrCol(false, minX, minY, maxY, true)) minX++;
+      while (maxX > minX + 10 && checkUniformRowOrCol(false, maxX, minY, maxY, true)) maxX--;
+    }
+  } else if ((reTopLum < 40 && outerRowPolarity(minY, false)) || (reBotLum < 40 && outerRowPolarity(maxY, false))) {
+    while (minY < maxY - 10 && outerRowPolarity(minY, false) && checkUniformRowOrCol(true, minY, minX, maxX, false)) minY++;
+    while (maxY > minY + 10 && outerRowPolarity(maxY, false) && checkUniformRowOrCol(true, maxY, minX, maxX, false)) maxY--;
+    if (minY <= 3 && maxY >= dh - 4) {
+      while (minX < maxX - 10 && checkUniformRowOrCol(false, minX, minY, maxY, false)) minX++;
+      while (maxX > minX + 10 && checkUniformRowOrCol(false, maxX, minY, maxY, false)) maxX--;
+    }
+  }
+
+  // Stage 3 Fallback: 2-palette outer-border surround isolation (works on light wood, marble, bedsheets, rotated edges, & colored ID cards)
+  if (maxX - minX + 1 >= dw * 0.92 && maxY - minY + 1 >= dh * 0.92) {
+    const ringDepth = Math.max(2, Math.round(Math.min(dw, dh) * 0.03));
+    const samplePx = (x: number, y: number) => {
+      const p = (y * dw + x) * 4;
+      return [rgba[p], rgba[p + 1], rgba[p + 2]];
+    };
+    const edgeSamples: { edge: number; rgb: number[] }[] = [];
+    for (let x = 0; x < dw; x += 2) {
+      let yT = 0;
+      while (yT < dh && rgba[(yT * dw + x) * 4 + 3] < 20) yT++;
+      for (let d = 0; d < ringDepth && yT + d < dh; d++) {
+        if (rgba[((yT + d) * dw + x) * 4 + 3] >= 20) edgeSamples.push({ edge: 0, rgb: samplePx(x, yT + d) });
+      }
+      let yB = dh - 1;
+      while (yB >= 0 && rgba[(yB * dw + x) * 4 + 3] < 20) yB--;
+      for (let d = 0; d < ringDepth && yB - d >= 0; d++) {
+        if (rgba[((yB - d) * dw + x) * 4 + 3] >= 20) edgeSamples.push({ edge: 1, rgb: samplePx(x, yB - d) });
+      }
+    }
+    for (let y = 0; y < dh; y += 2) {
+      let xL = 0;
+      while (xL < dw && rgba[(y * dw + xL) * 4 + 3] < 20) xL++;
+      for (let d = 0; d < ringDepth && xL + d < dw; d++) {
+        if (rgba[(y * dw + xL + d) * 4 + 3] >= 20) edgeSamples.push({ edge: 2, rgb: samplePx(xL + d, y) });
+      }
+      let xR = dw - 1;
+      while (xR >= 0 && rgba[(y * dw + xR) * 4 + 3] < 20) xR--;
+      for (let d = 0; d < ringDepth && xR - d >= 0; d++) {
+        if (rgba[(y * dw + xR - d) * 4 + 3] >= 20) edgeSamples.push({ edge: 3, rgb: samplePx(xR - d, y) });
+      }
+    }
+
+    if (edgeSamples.length >= 24) {
+      const medRgb = (pts: number[][]) => {
+        const rs = pts.map((c) => c[0]).sort((a, b) => a - b);
+        const gs = pts.map((c) => c[1]).sort((a, b) => a - b);
+        const bs = pts.map((c) => c[2]).sort((a, b) => a - b);
+        const m = Math.floor(pts.length / 2);
+        return [rs[m], gs[m], bs[m]];
+      };
+      const c1 = medRgb(edgeSamples.map((s) => s.rgb));
+      const farPts = edgeSamples
+        .map((s) => s.rgb)
+        .filter((c) => bgColorDist(c[0], c[1], c[2], c1[0], c1[1], c1[2]) > 28);
+      const c2 = farPts.length >= edgeSamples.length * 0.08 ? medRgb(farPts) : c1;
+
+      const outerDists = edgeSamples
+        .map((s) =>
+          Math.min(
+            bgColorDist(s.rgb[0], s.rgb[1], s.rgb[2], c1[0], c1[1], c1[2]),
+            bgColorDist(s.rgb[0], s.rgb[1], s.rgb[2], c2[0], c2[1], c2[2])
+          )
+        )
+        .sort((a, b) => a - b);
+      const outerP85 = outerDists[Math.floor(outerDists.length * 0.85)] || 18;
+      const bgTol = Math.min(68, Math.max(32, outerP85 + 14));
+
+      let matchedEdges = 0;
+      for (let e = 0; e < 4; e++) {
+        const grp = edgeSamples.filter((s) => s.edge === e);
+        const ok = grp.filter(
+          (s) =>
+            Math.min(
+              bgColorDist(s.rgb[0], s.rgb[1], s.rgb[2], c1[0], c1[1], c1[2]),
+              bgColorDist(s.rgb[0], s.rgb[1], s.rgb[2], c2[0], c2[1], c2[2])
+            ) <= bgTol
+        ).length;
+        if (grp.length > 0 && ok / grp.length >= 0.72) matchedEdges++;
+      }
+
+      if (matchedEdges >= 3) {
+        const rowFg3 = new Int32Array(dh);
+        const colFg3 = new Int32Array(dw);
+        const isFg3 = new Uint8Array(totalPixels);
+        for (let y = 0; y < dh; y++) {
+          for (let x = 0; x < dw; x++) {
+            const p = (y * dw + x) * 4;
+            if (rgba[p + 3] < 20) continue;
+            const d1 = bgColorDist(rgba[p], rgba[p + 1], rgba[p + 2], c1[0], c1[1], c1[2]);
+            const d2 = bgColorDist(rgba[p], rgba[p + 1], rgba[p + 2], c2[0], c2[1], c2[2]);
+            if (Math.min(d1, d2) > bgTol) {
+              isFg3[y * dw + x] = 1;
+              rowFg3[y]++;
+              colFg3[x]++;
+            }
+          }
+        }
+
+        const cMin3 = Math.max(4, Math.round(dh * 0.08));
+        const rMin3 = Math.max(4, Math.round(dw * 0.08));
+        let pMinX = 0;
+        while (pMinX < dw - 1 && colFg3[pMinX] < cMin3) pMinX++;
+        let pMaxX = dw - 1;
+        while (pMaxX > pMinX && colFg3[pMaxX] < cMin3) pMaxX--;
+        let pMinY = 0;
+        while (pMinY < dh - 1 && rowFg3[pMinY] < rMin3) pMinY++;
+        let pMaxY = dh - 1;
+        while (pMaxY > pMinY && rowFg3[pMaxY] < rMin3) pMaxY--;
+
+        const boxW = pMaxX - pMinX + 1;
+        const boxH = pMaxY - pMinY + 1;
+        const areaDrop = 1 - (boxW * boxH) / (dw * dh);
+        if (boxW >= dw * 0.16 && boxH >= dh * 0.16 && areaDrop >= 0.12) {
+          let inFg = 0;
+          let inTotal = 0;
+          let outFg = 0;
+          let outTotal = 0;
+          for (let y = 0; y < dh; y++) {
+            for (let x = 0; x < dw; x++) {
+              const fg = isFg3[y * dw + x];
+              if (x >= pMinX && x <= pMaxX && y >= pMinY && y <= pMaxY) {
+                inFg += fg;
+                inTotal++;
+              } else {
+                outFg += fg;
+                outTotal++;
+              }
+            }
+          }
+          const inDensity = inFg / Math.max(1, inTotal);
+          const outDensity = outFg / Math.max(1, outTotal);
+          if (inDensity >= 0.3 && outDensity < 0.18 && inDensity > outDensity * 2.4) {
+            minX = pMinX;
+            maxX = pMaxX;
+            minY = pMinY;
+            maxY = pMaxY;
+          }
+        }
+      }
+    }
+  }
+
+  const cropWProbe = maxX - minX + 1;
+  const cropHProbe = maxY - minY + 1;
+  if (cropWProbe < dw * 0.14 || cropHProbe < dh * 0.14) {
+    return { sx: 0, sy: 0, sw: origW, sh: origH, cropped: false, removedAreaPercent: 0 };
+  }
+
+  // Protect framed portraits / passport photos / graphics whose subject reaches top/bottom frame under backdrop/sky
+  const touchBottom = maxY >= dh - 4 && minY > dh * 0.08;
+  const touchTop = minY <= 3 && maxY < dh - Math.max(4, Math.round(dh * 0.08));
+  if ((touchBottom || touchTop) && cleanZones.length >= 2) {
+    const zoneSats = cleanZones
+      .map((z) => Math.max(z.r, z.g, z.b) - Math.min(z.r, z.g, z.b))
+      .sort((a, b) => a - b);
+    const medBgSat = zoneSats[Math.floor(zoneSats.length / 2)] || 0;
+    const headRow = touchBottom
+      ? Math.min(dh - 1, minY + Math.round(cropHProbe * 0.12))
+      : Math.max(0, maxY - Math.round(cropHProbe * 0.12));
+    const baseRow = touchBottom ? Math.max(0, dh - 4) : Math.min(dh - 1, 3);
+    const rowWidth = (ry: number) => {
+      let c = 0;
+      for (let x = 0; x < dw; x++) if (bgMask[ry * dw + x] === 0) c++;
+      return c;
+    };
+    const isPortraitShape = rowWidth(headRow) < rowWidth(baseRow) * 0.78;
+    if (medBgSat > 24 || isPortraitShape) {
+      return { sx: 0, sy: 0, sw: origW, sh: origH, cropped: false, removedAreaPercent: 0 };
+    }
+  }
+
+  const rawAreaRatio = (cropWProbe * cropHProbe) / (dw * dh);
+  if (rawAreaRatio > 0.96 && cropWProbe > dw * 0.965 && cropHProbe > dh * 0.965) {
+    return { sx: 0, sy: 0, sw: origW, sh: origH, cropped: false, removedAreaPercent: 0 };
+  }
+
+  const scaleX = origW / dw;
+  const scaleY = origH / dh;
+  const estSw = cropWProbe * scaleX;
+  const estSh = cropHProbe * scaleY;
+  const padX = Math.max(2, Math.min(24, Math.round(estSw * 0.008)));
+  const padY = Math.max(2, Math.min(24, Math.round(estSh * 0.008)));
+
+  const sx = Math.max(0, Math.floor(minX * scaleX) - padX);
+  const sy = Math.max(0, Math.floor(minY * scaleY) - padY);
+  const ex = Math.min(origW, Math.ceil((maxX + 1) * scaleX) + padX);
+  const ey = Math.min(origH, Math.ceil((maxY + 1) * scaleY) + padY);
+  const sw = Math.max(10, ex - sx);
+  const sh = Math.max(10, ey - sy);
+  const removedAreaPercent = Math.max(0, Math.round((1 - (sw * sh) / (origW * origH)) * 100));
+
+  if (removedAreaPercent < 3 && sw > origW * 0.96 && sh > origH * 0.96) {
+    return { sx: 0, sy: 0, sw: origW, sh: origH, cropped: false, removedAreaPercent: 0 };
+  }
+
+  return { sx, sy, sw, sh, cropped: true, removedAreaPercent };
+}
+
+/**
+ * Finds non-empty content bounding box by trimming excess table/bedsheet/scan/screenshot borders
+ */
+export function detectContentBoundingBox(canvas: HTMLCanvasElement): AutoCropBox {
+  const w = canvas.width;
+  const h = canvas.height;
+  if (w < 20 || h < 20) return { sx: 0, sy: 0, sw: w, sh: h, cropped: false, removedAreaPercent: 0 };
+
+  const scale = Math.min(1, 360 / Math.max(w, h));
+  const dw = Math.max(16, Math.round(w * scale));
+  const dh = Math.max(16, Math.round(h * scale));
+
+  const probe = document.createElement('canvas');
+  probe.width = dw;
+  probe.height = dh;
+  const pCtx = probe.getContext('2d');
+  if (!pCtx) return { sx: 0, sy: 0, sw: w, sh: h, cropped: false, removedAreaPercent: 0 };
+
+  pCtx.drawImage(canvas, 0, 0, dw, dh);
+  const imgData = pCtx.getImageData(0, 0, dw, dh).data;
+  return computeAutoCropBoxFromRgba(imgData, dw, dh, w, h);
+}
+
+/**
+ * Automatically crops extra background/padding out of any uploaded image File before upload.
+ */
+export async function autoCropImageFile(
+  file: File,
+  options: { cleanMode?: ProcessImageOptions['cleanMode'] } = {}
+): Promise<{
+  file: File;
+  previewUrl: string;
+  originalPreviewUrl: string;
+  cropped: boolean;
+  removedAreaPercent: number;
+  detectedSkewDeg?: number;
+}> {
+  const originalPreviewUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadHtmlImage(originalPreviewUrl);
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (w < 20 || h < 20) {
+      return { file, previewUrl: originalPreviewUrl, originalPreviewUrl, cropped: false, removedAreaPercent: 0 };
+    }
+
+    const res = processImageWithStats(img, {
+      autoTrim: true,
+      autoDeskew: true,
+      cleanMode: options.cleanMode || 'none',
+    });
+    if (!res.cropped && (!options.cleanMode || options.cleanMode === 'none')) {
+      return { file, previewUrl: originalPreviewUrl, originalPreviewUrl, cropped: false, removedAreaPercent: 0 };
+    }
+
+    const blob: Blob | null = await new Promise((resolve) =>
+      res.canvas.toBlob(resolve, 'image/jpeg', 0.94)
+    );
+    if (!blob) {
+      return { file, previewUrl: originalPreviewUrl, originalPreviewUrl, cropped: false, removedAreaPercent: 0 };
+    }
+
+    const dpiBlob = await stampJpeg300Dpi(blob);
+    const croppedUrl = URL.createObjectURL(dpiBlob);
+    const baseName = file.name.replace(/\.[^.]+$/, '');
+    const outFile = new File([dpiBlob], `${baseName}_AutoCropped.jpg`, { type: 'image/jpeg' });
+
+    return {
+      file: outFile,
+      previewUrl: croppedUrl,
+      originalPreviewUrl,
+      cropped: res.cropped,
+      removedAreaPercent: res.removedAreaPercent,
+      detectedSkewDeg: res.detectedSkewDeg,
+    };
+  } catch {
+    return { file, previewUrl: originalPreviewUrl, originalPreviewUrl, cropped: false, removedAreaPercent: 0 };
+  }
+}
+
+/**
+ * Estimates smooth local paper illumination map strictly from valid neutral paper pixels,
+ * diffusing paper illumination smoothly across embedded faces, photos, stamps, and ink.
+ * Detects whether input is a photo/graphic vs an already-clean document vs a shadowed page.
+ */
+function buildLocalBackgroundMap(
+  rgba: Uint8ClampedArray,
+  w: number,
+  h: number
+): {
+  bgMap: Float32Array;
+  gw: number;
+  gh: number;
+  isDocument: boolean;
+  isAlreadyClean: boolean;
+  isUniformRoomLit: boolean;
+  globalPaper: number;
+} {
+  const scale = Math.min(1, 100 / Math.max(w, h));
+  const gw = Math.max(8, Math.round(w * scale));
+  const gh = Math.max(8, Math.round(h * scale));
+  const total = gw * gh;
+
+  const srcR = new Float32Array(total).fill(-1);
+  const srcG = new Float32Array(total).fill(-1);
+  const srcB = new Float32Array(total).fill(-1);
+  const paperLums: number[] = [];
+  let brightNeutralCount = 0;
+
+  for (let gy = 0; gy < gh; gy++) {
+    const sy = Math.min(h - 1, Math.floor((gy * h) / gh));
+    for (let gx = 0; gx < gw; gx++) {
+      const sx = Math.min(w - 1, Math.floor((gx * w) / gw));
+      const sp = (sy * w + sx) * 4;
+      const pr = rgba[sp];
+      const pg = rgba[sp + 1];
+      const pb = rgba[sp + 2];
+      const sat = Math.max(pr, pg, pb) - Math.min(pr, pg, pb);
+      const lum = 0.299 * pr + 0.587 * pg + 0.114 * pb;
+      if (sat <= 34 && lum >= 95) {
+        paperLums.push(lum);
+        if (lum >= 190 && sat <= 24) brightNeutralCount++;
+      }
+    }
+  }
+
+  paperLums.sort((a, b) => a - b);
+  const paperRatio = paperLums.length / Math.max(1, total);
+  const brightRatio = brightNeutralCount / Math.max(1, total);
+  const isDocument = paperRatio >= 0.22 || brightRatio >= 0.14;
+
+  const globalPaper =
+    paperLums.length > 0 ? Math.max(145, paperLums[Math.floor(paperLums.length * 0.85)]) : 242;
+  const paperLow =
+    paperLums.length > 0 ? paperLums[Math.floor(paperLums.length * 0.15)] : 242;
+  const isAlreadyClean = isDocument && paperLow >= 222 && globalPaper - paperLow <= 24;
+  const isUniformRoomLit = isDocument && !isAlreadyClean && paperLow >= 182 && globalPaper - paperLow <= 28;
+
+  // Populate only genuinely valid paper cells (leaves faces, photos, headers, ink invalid for diffusion)
+  const minPaperLum = Math.max(92, globalPaper * 0.4);
+  for (let gy = 0; gy < gh; gy++) {
+    const sy = Math.min(h - 1, Math.floor((gy * h) / gh));
+    for (let gx = 0; gx < gw; gx++) {
+      const sx = Math.min(w - 1, Math.floor((gx * w) / gw));
+      const sp = (sy * w + sx) * 4;
+      const gi = gy * gw + gx;
+      const pr = rgba[sp];
+      const pg = rgba[sp + 1];
+      const pb = rgba[sp + 2];
+      const sat = Math.max(pr, pg, pb) - Math.min(pr, pg, pb);
+      const lum = 0.299 * pr + 0.587 * pg + 0.114 * pb;
+      if (sat <= 34 && lum >= minPaperLum) {
+        srcR[gi] = pr;
+        srcG[gi] = pg;
+        srcB[gi] = pb;
+      }
+    }
+  }
+
+  // Pass 1: Local max strictly across valid paper cells (bridges thin ink lines)
+  const radMax = Math.max(3, Math.min(9, Math.round(Math.min(gw, gh) * 0.08)));
+  const hMaxR = new Float32Array(total).fill(-1);
+  const hMaxG = new Float32Array(total).fill(-1);
+  const hMaxB = new Float32Array(total).fill(-1);
+  for (let y = 0; y < gh; y++) {
+    for (let x = 0; x < gw; x++) {
+      let mR = -1, mG = -1, mB = -1;
+      const x0 = Math.max(0, x - radMax);
+      const x1 = Math.min(gw - 1, x + radMax);
+      for (let kx = x0; kx <= x1; kx++) {
+        const ki = y * gw + kx;
+        if (srcR[ki] >= 0) {
+          if (srcR[ki] > mR) mR = srcR[ki];
+          if (srcG[ki] > mG) mG = srcG[ki];
+          if (srcB[ki] > mB) mB = srcB[ki];
+        }
+      }
+      const oi = y * gw + x;
+      hMaxR[oi] = mR;
+      hMaxG[oi] = mG;
+      hMaxB[oi] = mB;
+    }
+  }
+
+  let curR = new Float32Array(total).fill(-1);
+  let curG = new Float32Array(total).fill(-1);
+  let curB = new Float32Array(total).fill(-1);
+  for (let y = 0; y < gh; y++) {
+    const y0 = Math.max(0, y - radMax);
+    const y1 = Math.min(gh - 1, y + radMax);
+    for (let x = 0; x < gw; x++) {
+      let mR = -1, mG = -1, mB = -1;
+      for (let ky = y0; ky <= y1; ky++) {
+        const ki = ky * gw + x;
+        if (hMaxR[ki] >= 0) {
+          if (hMaxR[ki] > mR) mR = hMaxR[ki];
+          if (hMaxG[ki] > mG) mG = hMaxG[ki];
+          if (hMaxB[ki] > mB) mB = hMaxB[ki];
+        }
+      }
+      const oi = y * gw + x;
+      curR[oi] = mR;
+      curG[oi] = mG;
+      curB[oi] = mB;
+    }
+  }
+
+  // Pass 2: Diffuse valid paper illumination smoothly across invalid boxes (embedded photos, stamps, QR)
+  for (let iter = 0; iter < 10; iter++) {
+    const nxtR = new Float32Array(curR);
+    const nxtG = new Float32Array(curG);
+    const nxtB = new Float32Array(curB);
+    let anyMissing = false;
+    for (let y = 0; y < gh; y++) {
+      for (let x = 0; x < gw; x++) {
+        const oi = y * gw + x;
+        if (curR[oi] >= 0) continue;
+        anyMissing = true;
+        let sR = 0, sG = 0, sB = 0, cnt = 0;
+        if (x > 0 && curR[oi - 1] >= 0) { sR += curR[oi - 1]; sG += curG[oi - 1]; sB += curB[oi - 1]; cnt++; }
+        if (x + 1 < gw && curR[oi + 1] >= 0) { sR += curR[oi + 1]; sG += curG[oi + 1]; sB += curB[oi + 1]; cnt++; }
+        if (y > 0 && curR[oi - gw] >= 0) { sR += curR[oi - gw]; sG += curG[oi - gw]; sB += curB[oi - gw]; cnt++; }
+        if (y + 1 < gh && curR[oi + gw] >= 0) { sR += curR[oi + gw]; sG += curG[oi + gw]; sB += curB[oi + gw]; cnt++; }
+        if (cnt > 0) {
+          nxtR[oi] = sR / cnt;
+          nxtG[oi] = sG / cnt;
+          nxtB[oi] = sB / cnt;
+        }
+      }
+    }
+    curR = nxtR;
+    curG = nxtG;
+    curB = nxtB;
+    if (!anyMissing) break;
+  }
+
+  for (let i = 0; i < total; i++) {
+    if (curR[i] < 0) {
+      curR[i] = globalPaper;
+      curG[i] = globalPaper;
+      curB[i] = globalPaper;
+    }
+  }
+
+  // Pass 3: Smooth separable blur across shadow transitions
+  const radBlur = 3;
+  const hBlurR = new Float32Array(total);
+  const hBlurG = new Float32Array(total);
+  const hBlurB = new Float32Array(total);
+  for (let y = 0; y < gh; y++) {
+    for (let x = 0; x < gw; x++) {
+      const x0 = Math.max(0, x - radBlur);
+      const x1 = Math.min(gw - 1, x + radBlur);
+      let sR = 0, sG = 0, sB = 0;
+      const cnt = x1 - x0 + 1;
+      for (let kx = x0; kx <= x1; kx++) {
+        const ki = y * gw + kx;
+        sR += curR[ki];
+        sG += curG[ki];
+        sB += curB[ki];
+      }
+      const oi = y * gw + x;
+      hBlurR[oi] = sR / cnt;
+      hBlurG[oi] = sG / cnt;
+      hBlurB[oi] = sB / cnt;
+    }
+  }
+
+  const bgFloor = Math.max(105, globalPaper * 0.45);
+  const bgMap = new Float32Array(total * 3);
+  for (let y = 0; y < gh; y++) {
+    const y0 = Math.max(0, y - radBlur);
+    const y1 = Math.min(gh - 1, y + radBlur);
+    const cnt = y1 - y0 + 1;
+    for (let x = 0; x < gw; x++) {
+      let sR = 0, sG = 0, sB = 0;
+      for (let ky = y0; ky <= y1; ky++) {
+        const ki = ky * gw + x;
+        sR += hBlurR[ki];
+        sG += hBlurG[ki];
+        sB += hBlurB[ki];
+      }
+      const oi = (y * gw + x) * 3;
+      bgMap[oi] = Math.max(bgFloor, sR / cnt);
+      bgMap[oi + 1] = Math.max(bgFloor, sG / cnt);
+      bgMap[oi + 2] = Math.max(bgFloor, sB / cnt);
+    }
+  }
+
+  return { bgMap, gw, gh, isDocument, isAlreadyClean, isUniformRoomLit, globalPaper };
+}
+
+export function applyPixelCleanFilter(
+  canvas: HTMLCanvasElement,
+  cleanMode: 'none' | 'document_clean' | 'xerox_bw' | 'vibrant_color' | 'shadow_remover',
+  brightness: number = 0,
+  contrast: number = 0
+) {
+  if (cleanMode === 'none' && brightness === 0 && contrast === 0) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  try {
+    const w = canvas.width;
+    const h = canvas.height;
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+    const bFactor = (brightness * 255) / 100;
+    const cFactor = (contrast + 100) / 100;
+    const cFactorSq = cFactor * cFactor;
+
+    const useAdaptiveMap = cleanMode === 'document_clean' || cleanMode === 'xerox_bw';
+    const localBg = useAdaptiveMap ? buildLocalBackgroundMap(d, w, h) : null;
+
+    for (let y = 0; y < h; y++) {
+      const gyF = localBg ? Math.min(localBg.gh - 1.001, (y * localBg.gh) / h) : 0;
+      const gy0 = Math.floor(gyF);
+      const gy1 = Math.min(localBg ? localBg.gh - 1 : 0, gy0 + 1);
+      const ty = gyF - gy0;
+
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        let r = d[i];
+        let g = d[i + 1];
+        let b = d[i + 2];
+
+        if (localBg) {
+          const { bgMap, gw, isDocument, isAlreadyClean, isUniformRoomLit, globalPaper } = localBg;
+          const gxF = Math.min(gw - 1.001, (x * gw) / w);
+          const gx0 = Math.floor(gxF);
+          const gx1 = Math.min(gw - 1, gx0 + 1);
+          const tx = gxF - gx0;
+
+          const p00 = (gy0 * gw + gx0) * 3;
+          const p10 = (gy0 * gw + gx1) * 3;
+          const p01 = (gy1 * gw + gx0) * 3;
+          const p11 = (gy1 * gw + gx1) * 3;
+
+          const w00 = (1 - tx) * (1 - ty);
+          const w10 = tx * (1 - ty);
+          const w01 = (1 - tx) * ty;
+          const w11 = tx * ty;
+
+          const bgR = bgMap[p00] * w00 + bgMap[p10] * w10 + bgMap[p01] * w01 + bgMap[p11] * w11;
+          const bgG = bgMap[p00 + 1] * w00 + bgMap[p10 + 1] * w10 + bgMap[p01 + 1] * w01 + bgMap[p11 + 1] * w11;
+          const bgB = bgMap[p00 + 2] * w00 + bgMap[p10 + 2] * w10 + bgMap[p01 + 2] * w01 + bgMap[p11 + 2] * w11;
+          const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+
+          const nrDiv = Math.min(255, (r * 255) / bgR);
+          const ngDiv = Math.min(255, (g * 255) / bgG);
+          const nbDiv = Math.min(255, (b * 255) / bgB);
+          const nLumDiv = 0.299 * nrDiv + 0.587 * ngDiv + 0.114 * nbDiv;
+
+          if (cleanMode === 'xerox_bw') {
+            const threshold = 166 - brightness;
+            const val = nLumDiv > threshold ? 255 : 0;
+            d[i] = val;
+            d[i + 1] = val;
+            d[i + 2] = val;
+            continue;
+          }
+
+          if (!isDocument) {
+            // Regular photo / colorful graphic: gentle natural vibrancy polish without bleaching skin/highlights
+            const mean = (r + g + b) / 3;
+            r = mean + (r - mean) * 1.1;
+            g = mean + (g - mean) * 1.1;
+            b = mean + (b - mean) * 1.1;
+          } else if (isAlreadyClean) {
+            // Already bright, evenly lit doc/card: preserve faces, pastel watermarks, & gray borders cleanly
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            const sat = Math.max(r, g, b) - Math.min(r, g, b);
+            if (lum > 234 && sat < 18) {
+              const blend = Math.min(1, (lum - 234) / 18);
+              r = r + (255 - r) * blend;
+              g = g + (255 - g) * blend;
+              b = b + (255 - b) * blend;
+            } else if (lum < 110 && sat < 28) {
+              const targetLum = Math.pow(lum / 110, 1.12) * 110;
+              const ratio = targetLum / Math.max(1, lum);
+              r *= ratio;
+              g *= ratio;
+              b *= ratio;
+            }
+          } else if (isUniformRoomLit) {
+            // Evenly lit indoor doc photo (no harsh shadow): gentle uniform lift preserving cream tints & photos
+            const lift = Math.min(1.24, 248 / Math.max(165, globalPaper));
+            const rawMax = Math.max(r, g, b);
+            const safeLift = rawMax > 0 ? Math.min(lift, 250 / rawMax) : 1;
+            r = Math.min(255, r * safeLift);
+            g = Math.min(255, g * safeLift);
+            b = Math.min(255, b * safeLift);
+            const lum2 = 0.299 * r + 0.587 * g + 0.114 * b;
+            const sat2 = Math.max(r, g, b) - Math.min(r, g, b);
+            if (lum2 < 120 && sat2 < 30) {
+              const targetLum = Math.pow(lum2 / 120, 1.15) * 120;
+              const ratio = targetLum / Math.max(1, lum2);
+              r *= ratio;
+              g *= ratio;
+              b *= ratio;
+            }
+          } else {
+            // Shadowed / dim document photo: normalize shadow illumination while preserving stamp/photo hues
+            const rawMax = Math.max(r, g, b);
+            const rawSat = rawMax - Math.min(r, g, b);
+            const colorBlend = Math.max(0, Math.min(1, (rawSat - 24) / 36));
+            const safeScale =
+              rawMax > 0
+                ? Math.min(Math.min(2.6, 250 / Math.max(95, bgLum)), 246 / rawMax)
+                : 1;
+
+            const pr = r * safeScale;
+            const pg = g * safeScale;
+            const pb = b * safeScale;
+
+            let nr = nrDiv + (pr - nrDiv) * colorBlend;
+            let ng = ngDiv + (pg - ngDiv) * colorBlend;
+            let nb = nbDiv + (pb - nbDiv) * colorBlend;
+
+            const nLum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+            const nSat = Math.max(nr, ng, nb) - Math.min(nr, ng, nb);
+
+            if (nLum > 222 && nSat < 24 && colorBlend < 0.3) {
+              const blend = Math.min(1, (nLum - 222) / 26);
+              nr = nr + (255 - nr) * blend;
+              ng = ng + (255 - ng) * blend;
+              nb = nb + (255 - nb) * blend;
+            } else if (nLum < 165 && colorBlend < 0.45) {
+              const targetLum = Math.pow(nLum / 165, 1.2) * 165;
+              const ratio = targetLum / Math.max(1, nLum);
+              nr = Math.min(255, nr * ratio);
+              ng = Math.min(255, ng * ratio);
+              nb = Math.min(255, nb * ratio);
+            }
+            r = nr;
+            g = ng;
+            b = nb;
+          }
+        } else {
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (cleanMode === 'shadow_remover') {
+            if (lum < 160) {
+              const boost = (160 - lum) * 0.45;
+              r = Math.min(255, r + boost);
+              g = Math.min(255, g + boost);
+              b = Math.min(255, b + boost);
+            }
+          } else if (cleanMode === 'vibrant_color') {
+            const mean = (r + g + b) / 3;
+            r = mean + (r - mean) * 1.25 + 6;
+            g = mean + (g - mean) * 1.25 + 6;
+            b = mean + (b - mean) * 1.25 + 6;
+          }
+        }
+
+        if (brightness !== 0) {
+          r += bFactor;
+          g += bFactor;
+          b += bFactor;
+        }
+        if (contrast !== 0) {
+          r = (r - 128) * cFactorSq + 128;
+          g = (g - 128) * cFactorSq + 128;
+          b = (b - 128) * cFactorSq + 128;
+        }
+
+        d[i] = Math.min(255, Math.max(0, r));
+        d[i + 1] = Math.min(255, Math.max(0, g));
+        d[i + 2] = Math.min(255, Math.max(0, b));
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+  } catch (_) {}
+}
+
+export interface ProcessImageOptions {
+  autoTrim?: boolean;
+  autoDeskew?: boolean;
+  autoRotateToLandscape?: boolean;
+  rotationDeg?: number;
+  fineAngleDeg?: number;
+  brightness?: number;
+  contrast?: number;
+  manualCrop?: { top: number; bottom: number; left: number; right: number };
+  cleanMode?: 'none' | 'document_clean' | 'xerox_bw' | 'vibrant_color' | 'shadow_remover';
+}
+
+function estimateSkewForImage(img: HTMLImageElement, baseRotDeg: number): number {
+  const ow = img.naturalWidth || img.width;
+  const oh = img.naturalHeight || img.height;
+  if (ow < 40 || oh < 40) return 0;
+  const swap = Math.abs(baseRotDeg % 180) === 90;
+  const rw = swap ? oh : ow;
+  const rh = swap ? ow : oh;
+  const scale = Math.min(1, 200 / Math.max(rw, rh));
+  const dw = Math.max(32, Math.round(rw * scale));
+  const dh = Math.max(32, Math.round(rh * scale));
+  const probe = document.createElement('canvas');
+  probe.width = dw;
+  probe.height = dh;
+  const ctx = probe.getContext('2d');
+  if (!ctx) return 0;
+  ctx.save();
+  ctx.translate(dw / 2, dh / 2);
+  ctx.rotate((baseRotDeg * Math.PI) / 180);
+  const drawW = swap ? dh : dw;
+  const drawH = swap ? dw : dh;
+  ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.restore();
+  const data = ctx.getImageData(0, 0, dw, dh).data;
+  return estimateSkewAngleFromRgba(data, dw, dh);
+}
+
+function trimTransparentRotationWedges(canvas: HTMLCanvasElement): {
+  canvas: HTMLCanvasElement;
+  cropped: boolean;
+  removedAreaPercent: number;
+} {
+  const w = canvas.width;
+  const h = canvas.height;
+  if (w < 20 || h < 20) return { canvas, cropped: false, removedAreaPercent: 0 };
+  const scale = Math.min(1, 180 / Math.max(w, h));
+  const pw = Math.max(16, Math.round(w * scale));
+  const ph = Math.max(16, Math.round(h * scale));
+  const probe = document.createElement('canvas');
+  probe.width = pw;
+  probe.height = ph;
+  const pCtx = probe.getContext('2d');
+  if (!pCtx) return { canvas, cropped: false, removedAreaPercent: 0 };
+  pCtx.drawImage(canvas, 0, 0, pw, ph);
+  const data = pCtx.getImageData(0, 0, pw, ph).data;
+  const box = computeOpaqueInscribedBoxFromRgba(data, pw, ph, w, h);
+  if (!box.cropped) return { canvas, cropped: false, removedAreaPercent: 0 };
+
+  const cropped = document.createElement('canvas');
+  cropped.width = box.sw;
+  cropped.height = box.sh;
+  const cCtx = cropped.getContext('2d');
+  if (!cCtx) return { canvas, cropped: false, removedAreaPercent: 0 };
+  cCtx.drawImage(canvas, box.sx, box.sy, box.sw, box.sh, 0, 0, box.sw, box.sh);
+  return { canvas: cropped, cropped: true, removedAreaPercent: box.removedAreaPercent };
+}
+
+export function processImageWithStats(
+  img: HTMLImageElement,
+  options: ProcessImageOptions = {}
+): { canvas: HTMLCanvasElement; cropped: boolean; removedAreaPercent: number; detectedSkewDeg: number } {
+  const {
+    autoTrim = true,
+    autoDeskew = true,
+    autoRotateToLandscape = false,
+    rotationDeg = 0,
+    fineAngleDeg = 0,
+    brightness = 0,
+    contrast = 0,
+    manualCrop,
+    cleanMode = 'none',
+  } = options;
+
+  const origW = img.naturalWidth || img.width;
+  const origH = img.naturalHeight || img.height;
+
+  // Step 1: Resolve orientation + automatic document straightening (when no manual angle override is set)
+  let baseRot = rotationDeg;
+  if (autoRotateToLandscape) {
+    const radCheck = ((baseRot % 360) + 360) % 360;
+    const effectivePortrait =
+      radCheck === 0 || radCheck === 180 ? origH > origW * 1.06 : origW > origH * 1.06;
+    if (effectivePortrait) {
+      baseRot = (baseRot + 90) % 360;
+    }
+  }
+
+  const detectedSkewDeg =
+    autoTrim && autoDeskew && fineAngleDeg === 0 ? estimateSkewForImage(img, baseRot) : 0;
+  const effectiveFineDeg = fineAngleDeg !== 0 ? fineAngleDeg : detectedSkewDeg;
+  const totalAngleRad = ((baseRot + effectiveFineDeg) * Math.PI) / 180;
+  const absCos = Math.abs(Math.cos(totalAngleRad));
+  const absSin = Math.abs(Math.sin(totalAngleRad));
+  const rotW = Math.max(1, Math.round(origW * absCos + origH * absSin));
+  const rotH = Math.max(1, Math.round(origW * absSin + origH * absCos));
+
+  // Keep canvas background transparent during crop so rotation triangles don't corrupt border sampling
+  const workCanvas = document.createElement('canvas');
+  workCanvas.width = rotW;
+  workCanvas.height = rotH;
+  const wCtx = workCanvas.getContext('2d');
+  if (!wCtx) return { canvas: workCanvas, cropped: false, removedAreaPercent: 0, detectedSkewDeg };
+
+  wCtx.save();
+  wCtx.translate(rotW / 2, rotH / 2);
+  wCtx.rotate(totalAngleRad);
+  wCtx.drawImage(img, -origW / 2, -origH / 2, origW, origH);
+  wCtx.restore();
+
+  // Step 2: Smart Auto-Crop excess background + trim leftover rotated corner triangles
+  let finalCanvas = workCanvas;
+  let cropped = detectedSkewDeg !== 0;
+  let removedAreaPercent = 0;
+
+  if (autoTrim) {
+    const box = detectContentBoundingBox(workCanvas);
+    if (autoRotateToLandscape && box.sh > box.sw * 1.06 && baseRot === rotationDeg) {
+      return processImageWithStats(img, {
+        ...options,
+        autoRotateToLandscape: false,
+        rotationDeg: (rotationDeg + 90) % 360,
+      });
+    }
+    if (box.cropped && (box.sx > 0 || box.sy > 0 || box.sw < rotW || box.sh < rotH)) {
+      const trimmed = document.createElement('canvas');
+      trimmed.width = box.sw;
+      trimmed.height = box.sh;
+      const tCtx = trimmed.getContext('2d');
+      if (tCtx) {
+        tCtx.drawImage(workCanvas, box.sx, box.sy, box.sw, box.sh, 0, 0, box.sw, box.sh);
+        finalCanvas = trimmed;
+        cropped = true;
+        removedAreaPercent = box.removedAreaPercent;
+      }
+    }
+
+    if (Math.abs(effectiveFineDeg) >= 0.25) {
+      const wedgeTrim = trimTransparentRotationWedges(finalCanvas);
+      if (wedgeTrim.cropped) {
+        finalCanvas = wedgeTrim.canvas;
+        cropped = true;
+        removedAreaPercent = Math.max(
+          removedAreaPercent,
+          Math.round((1 - (finalCanvas.width * finalCanvas.height) / (rotW * rotH)) * 100)
+        );
+      }
+    }
+  }
+
+  // Composite onto crisp opaque #FFFFFF sheet only AFTER auto-crop finishes
+  const opaqueCanvas = document.createElement('canvas');
+  opaqueCanvas.width = finalCanvas.width;
+  opaqueCanvas.height = finalCanvas.height;
+  const oCtx = opaqueCanvas.getContext('2d');
+  if (oCtx) {
+    oCtx.fillStyle = '#FFFFFF';
+    oCtx.fillRect(0, 0, opaqueCanvas.width, opaqueCanvas.height);
+    oCtx.drawImage(finalCanvas, 0, 0);
+    finalCanvas = opaqueCanvas;
+  }
+
+  if (
+    manualCrop &&
+    (manualCrop.top > 0 || manualCrop.bottom > 0 || manualCrop.left > 0 || manualCrop.right > 0)
+  ) {
+    const cw = finalCanvas.width;
+    const ch = finalCanvas.height;
+    const mx = Math.round((cw * Math.min(40, Math.max(0, manualCrop.left))) / 100);
+    const my = Math.round((ch * Math.min(40, Math.max(0, manualCrop.top))) / 100);
+    const mw = Math.max(20, cw - mx - Math.round((cw * Math.min(40, Math.max(0, manualCrop.right))) / 100));
+    const mh = Math.max(20, ch - my - Math.round((ch * Math.min(40, Math.max(0, manualCrop.bottom))) / 100));
+    const mCanvas = document.createElement('canvas');
+    mCanvas.width = mw;
+    mCanvas.height = mh;
+    const mCtx = mCanvas.getContext('2d');
+    if (mCtx) {
+      mCtx.fillStyle = '#FFFFFF';
+      mCtx.fillRect(0, 0, mw, mh);
+      mCtx.drawImage(finalCanvas, mx, my, mw, mh, 0, 0, mw, mh);
+      finalCanvas = mCanvas;
+      cropped = true;
+      removedAreaPercent = Math.max(removedAreaPercent, Math.round((1 - (mw * mh) / (rotW * rotH)) * 100));
+    }
+  }
+
+  // Step 3: Optional clean / contrast preset via unified filter helper
+  if (cleanMode !== 'none' || brightness !== 0 || contrast !== 0) {
+    applyPixelCleanFilter(finalCanvas, cleanMode, brightness, contrast);
+  }
+
+  return { canvas: finalCanvas, cropped, removedAreaPercent, detectedSkewDeg };
+}
+
+export function processImageToCanvas(
+  img: HTMLImageElement,
+  options: ProcessImageOptions = {}
+): HTMLCanvasElement {
+  return processImageWithStats(img, options).canvas;
+}
+
+export function drawRoundedClip(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}

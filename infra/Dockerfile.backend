@@ -1,0 +1,31 @@
+FROM node:20-alpine AS builder
+
+WORKDIR /app
+
+COPY package*.json ./
+COPY packages/shared-types ./packages/shared-types
+COPY backend ./backend
+
+RUN npm install
+RUN npm --workspace=packages/shared-types run build
+RUN cd backend && npx prisma generate && npm run build
+
+FROM node:20-alpine
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+ENV PORT=4000
+
+COPY --from=builder /app/package*.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages/shared-types ./packages/shared-types
+COPY --from=builder /app/backend/dist ./dist
+COPY --from=builder /app/backend/prisma ./prisma
+COPY --from=builder /app/backend/package*.json ./
+
+RUN mkdir -p /app/data /app/uploads
+
+EXPOSE 4000
+
+CMD ["sh", "-c", "npx prisma db push && node dist/src/index.js"]

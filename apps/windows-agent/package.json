@@ -1,0 +1,19 @@
+{
+  "name": "printhub-windows-agent",
+  "version": "1.0.0",
+  "description": "Print Hub Pro — Windows Print Agent & Spooler Daemon",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "pair": "tsx src/index.ts pair",
+    "sync": "tsx src/index.ts sync",
+    "poll": "tsx src/index.ts poll"
+  },
+  "devDependencies": {
+    "@types/node": "^20.12.12",
+    "tsx": "^4.10.5",
+    "typescript": "^5.4.5"
+  }
+}

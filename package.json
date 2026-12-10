@@ -1,0 +1,23 @@
+{
+  "name": "printhub-pro-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Print Hub Pro — India-first Print Shop Operating System",
+  "workspaces": [
+    "packages/*",
+    "backend",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "node -e \"const { spawn } = require('child_process'); spawn('npm', ['--workspace=backend', 'run', 'dev'], { stdio: 'inherit', shell: true }); spawn('npm', ['--workspace=apps/web', 'run', 'dev'], { stdio: 'inherit', shell: true });\"",
+    "dev:backend": "npm --workspace=backend run dev",
+    "dev:web": "npm --workspace=apps/web run dev",
+    "build": "npm --workspaces run build",
+    "test": "npm --workspaces run test",
+    "db:migrate": "npm --workspace=backend run db:migrate",
+    "db:seed": "npm --workspace=backend run db:seed"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.5"
+  }
+}

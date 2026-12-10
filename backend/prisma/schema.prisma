@@ -1,0 +1,393 @@
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Tenant {
+  id          String   @id @default(uuid())
+  name        String
+  slug        String   @unique
+  plan        String   @default("STANDARD") // TRIAL, STANDARD, PRO, ENTERPRISE
+  status      String   @default("ACTIVE")   // ACTIVE, SUSPENDED, TRIAL_EXPIRED
+  partnerId   String?  // Linked reseller partner
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  partner     Partner? @relation(fields: [partnerId], references: [id], onDelete: SetNull)
+  shops       Shop[]
+  users       User[]
+  auditLogs   AuditLog[]
+
+  @@index([partnerId])
+}
+
+model Partner {
+  id                    String   @id @default(uuid())
+  name                  String
+  email                 String   @unique
+  partnerCode           String   @unique // e.g. "PRT-DELHI-01"
+  brandName             String?
+  customDomain          String?
+  commissionRate        Float    @default(0.20) // 20% commission
+  totalEarned           Float    @default(0.0)
+  payoutEligibleBalance Float    @default(0.0)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  tenants               Tenant[]
+  commissions           CommissionRecord[]
+  payouts               PartnerPayout[]
+}
+
+model CommissionRecord {
+  id                 String   @id @default(uuid())
+  partnerId          String
+  tenantId           String
+  subscriptionAmount Float
+  commissionAmount   Float
+  status             String   @default("APPROVED") // PENDING, APPROVED, PAID
+  createdAt          DateTime @default(now())
+
+  partner            Partner  @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+
+  @@index([partnerId])
+}
+
+model PartnerPayout {
+  id            String   @id @default(uuid())
+  partnerId     String
+  amount        Float
+  status        String   @default("REQUESTED") // REQUESTED, APPROVED, REJECTED, PAID
+  payoutMethod  String   @default("UPI") // UPI, BANK_TRANSFER
+  payoutAccount String?
+  notes         String?  @db.Text
+  requestedAt   DateTime @default(now())
+  processedAt   DateTime?
+
+  partner       Partner  @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+
+  @@index([partnerId])
+}
+
+model Shop {
+  id          String   @id @default(uuid())
+  tenantId    String
+  name        String
+  shopCode    String   @unique // Used for QR code scanning (e.g. "SH-8921")
+  tagline     String?  @db.Text
+  logoUrl     String?  @db.Text
+  accentColor String?  @default("#2563EB")
+  upiId       String?  // Shop's UPI ID for direct counter payments
+  settings    String?  @db.LongText // JSON string for operational settings (autoSpool, soundNotification, maxFileSizeMb, payoutSchedule, etc.)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branches    Branch[]
+  orders      CustomerOrder[]
+  printers    Printer[]
+  inventory   InventoryItem[]
+  expenses    Expense[]
+  shifts      CashShift[]
+  products    ProductCatalogItem[]
+
+  @@index([tenantId])
+}
+
+model Branch {
+  id          String   @id @default(uuid())
+  shopId      String
+  name        String   // e.g. "Main Market Branch"
+  address     String?
+  phone       String?
+  isOnline    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  shop        Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  users       User[]
+  printers    Printer[]
+  devices     AgentDevice[]
+  pricing     PricingRule[]
+  orders      CustomerOrder[]
+
+  @@index([shopId])
+}
+
+model User {
+  id          String   @id @default(uuid())
+  tenantId    String
+  branchId    String?
+  email       String   @unique
+  passwordHash String
+  fullName    String
+  role        String   @default("STAFF") // SUPER_ADMIN, TENANT_ADMIN, SHOP_OWNER, STAFF, OPERATOR
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch      Branch?  @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  auditLogs   AuditLog[]
+
+  @@index([tenantId])
+  @@index([branchId])
+}
+
+model PricingRule {
+  id              String   @id @default(uuid())
+  branchId        String
+  paperSize       String   // A4, A3, LEGAL, PHOTO_4X6
+  colorMode       String   // BW, COLOR
+  isDuplex        Boolean  @default(false)
+  pricePerPage    Float    // in INR (e.g. 2.0, 10.0)
+  minPagesForDiscount Int? @default(50)
+  discountPricePerPage Float? // in INR (e.g. 1.5)
+  bindingPrice    Float?   @default(0.0) // spiral binding, etc.
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  branch          Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@index([branchId])
+}
+
+model Printer {
+  id              String   @id @default(uuid())
+  shopId          String
+  branchId        String
+  name            String   // e.g. "Canon imageRUNNER 2520", "Epson L805"
+  model           String?
+  type            String   // LASER, INKJET, THERMAL, PHOTO
+  isColor         Boolean  @default(false)
+  isDuplex        Boolean  @default(false)
+  supportedPapers String   @db.Text // JSON or comma-separated: "A4,Legal"
+  isOnline        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  shop            Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  branch          Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  printJobs       PrintJob[]
+
+  @@index([shopId])
+  @@index([branchId])
+}
+
+model AgentDevice {
+  id              String   @id @default(uuid())
+  branchId        String
+  machineName     String
+  pairingCode     String?  // 6-digit code for one-time pairing
+  deviceToken     String   @unique
+  lastHeartbeat   DateTime @default(now())
+  isRevoked       Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  branch          Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@index([branchId])
+}
+
+model CustomerOrder {
+  id              String   @id @default(uuid())
+  shopId          String
+  branchId        String
+  orderNumber     String   // e.g. "PHP-2026-0001"
+  trackingCode    String   @unique // Short code for customer URL
+  pickupCode      String   // 4-digit verification code for counter collection
+  idempotencyKey  String?  @unique // To prevent duplicate submission
+  customerPhone   String?
+  customerName    String?
+  status          String   @default("QUEUED") // PENDING_PAYMENT, QUEUED, PROCESSING, PRINTING, READY_FOR_PICKUP, COMPLETED, CANCELLED
+  paymentStatus   String   @default("PENDING") // PENDING, PAID, REFUNDED, FAILED
+  paymentMethod   String   @default("COUNTER_CASH") // UPI_ONLINE, COUNTER_CASH, CARD, CREDIT
+  subtotal        Float
+  taxAmount       Float    @default(0.0)
+  discountAmount  Float    @default(0.0)
+  grandTotal      Float
+  quoteId         String?
+  notes           String?  @db.Text
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  shop            Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  branch          Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  items           OrderItem[]
+  payments        PaymentTransaction[]
+
+  @@index([shopId])
+  @@index([branchId])
+  @@index([trackingCode])
+  @@index([idempotencyKey])
+}
+
+model OrderItem {
+  id              String   @id @default(uuid())
+  orderId         String
+  fileId          String
+  fileName        String   @db.Text
+  filePath        String   @db.Text
+  mimeType        String
+  fileSizeBytes   Int
+  pageCount       Int
+  copies          Int      @default(1)
+  paperSize       String   // A4, A3, LEGAL, PHOTO_4X6
+  colorMode       String   // BW, COLOR
+  isDuplex        Boolean  @default(false)
+  binding         String?  // NONE, SPIRAL, STAPLE
+  itemTotal       Float
+  createdAt       DateTime @default(now())
+
+  order           CustomerOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  printJobs       PrintJob[]
+
+  @@index([orderId])
+}
+
+model PrintJob {
+  id              String   @id @default(uuid())
+  orderItemId     String
+  printerId       String?
+  status          String   @default("PENDING") // PENDING, DISPATCHED, SPOOLING, PRINTING, COMPLETED, FAILED, UNCERTAIN
+  pageRange       String?  // "1-18" or "all"
+  copiesPrinted   Int      @default(0)
+  totalCopies     Int      @default(1)
+  errorCode       String?  @db.Text
+  spooledAt       DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  orderItem       OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  printer         Printer?  @relation(fields: [printerId], references: [id], onDelete: SetNull)
+
+  @@index([orderItemId])
+  @@index([printerId])
+}
+
+model PaymentTransaction {
+  id              String   @id @default(uuid())
+  orderId         String
+  gateway         String   // CASH, RAZORPAY, PAYTM, MANUAL_UPI
+  gatewayTxnId    String?
+  amount          Float
+  currency        String   @default("INR")
+  status          String   // PENDING, SUCCESS, FAILED, REFUNDED
+  rawResponse     String?  @db.LongText
+  createdAt       DateTime @default(now())
+
+  order           CustomerOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+}
+
+model InventoryItem {
+  id              String   @id @default(uuid())
+  shopId          String
+  name            String   // "JK Copier A4 75GSM", "Epson 003 Black Ink"
+  category        String   // PAPER, INK, TONER, BINDING, ACCESSORY
+  unit            String   // REAM, BOTTLE, CARTRIDGE, PIECE
+  currentStock    Int      @default(0)
+  reorderLevel    Int      @default(5)
+  costPrice       Float    @default(0.0)
+  updatedAt       DateTime @updatedAt
+
+  shop            Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  movements       StockMovement[]
+
+  @@index([shopId])
+}
+
+model StockMovement {
+  id              String   @id @default(uuid())
+  inventoryItemId String
+  type            String   // IN (Purchase), OUT (Sale/Consumption), ADJUSTMENT
+  quantity        Int
+  reason          String?  @db.Text
+  createdAt       DateTime @default(now())
+
+  inventoryItem   InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+
+  @@index([inventoryItemId])
+}
+
+model ProductCatalogItem {
+  id              String   @id @default(uuid())
+  shopId          String
+  name            String   // e.g. "Spiral Binding A4", "Lamination Pouch", "Ball Pen"
+  sku             String?
+  category        String   // PHOTOCOPY, BINDING, LAMINATION, STATIONARY, SERVICE
+  sellingPrice    Float
+  costPrice       Float    @default(0.0)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  shop            Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  @@index([shopId])
+}
+
+model CashShift {
+  id                String   @id @default(uuid())
+  shopId            String
+  branchId          String
+  userId            String
+  openedAt          DateTime @default(now())
+  closedAt          DateTime?
+  openingCashFloat  Float    @default(0.0)
+  closingCashActual Float?
+  expectedCash      Float?
+  variance          Float?
+  status            String   @default("OPEN") // OPEN, CLOSED
+  notes             String?  @db.Text
+
+  shop              Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  @@index([shopId])
+  @@index([branchId])
+}
+
+model Expense {
+  id              String   @id @default(uuid())
+  shopId          String
+  title           String
+  category        String   // ELECTRICITY, RENT, INVENTORY, REPAIR, SALARY, OTHER
+  amount          Float
+  expenseDate     DateTime @default(now())
+  notes           String?  @db.Text
+  createdAt       DateTime @default(now())
+
+  shop            Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  @@index([shopId])
+}
+
+model AuditLog {
+  id              String   @id @default(uuid())
+  tenantId        String
+  userId          String?
+  action          String   // ORDER_CREATED, STATUS_CHANGED, REFUND_ISSUED, PRICE_CHANGED
+  entityType      String   // Order, Printer, PricingRule, User
+  entityId        String
+  details         String?  @db.Text
+  createdAt       DateTime @default(now())
+
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user            User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId])
+}
+
+model PlatformConfig {
+  key       String   @id
+  value     String   @db.LongText
+  updatedAt DateTime @updatedAt
+}
