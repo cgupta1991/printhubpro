@@ -87,15 +87,22 @@ export const App: React.FC = () => {
     return 'Chandan Cyber Cafe';
   });
 
-  // If not logged in, NEVER restore to a protected dashboard (cybercafe, superadmin, reseller)
+  // If not logged in or opening bare root '/', never trap inside Customer QR portal unless URL specifies ?shop= or ?portal=customer
   const [portalMode, setPortalMode] = useState<PortalMode>(() => {
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('mode') === 'agent' || urlParams.get('portal') === 'agent') {
       return 'agent';
     }
+    const requestedPortal = urlParams.get('portal');
+    if (requestedPortal === 'landing') {
+      return 'landing';
+    }
+    if (requestedPortal === 'shop' || requestedPortal === 'cybercafe') {
+      return 'cybercafe';
+    }
     // CRITICAL: If a customer scans the Counter QR standee, open Customer QR Portal immediately!
     const shopFromUrl = urlParams.get('shop') || urlParams.get('code');
-    if (urlParams.get('portal') === 'customer' || shopFromUrl) {
+    if (requestedPortal === 'customer' || shopFromUrl) {
       return 'customer';
     }
     const savedUser = localStorage.getItem('user');
@@ -106,8 +113,11 @@ export const App: React.FC = () => {
       parsedUser = null;
     }
     const savedPortal = localStorage.getItem('portalMode') as PortalMode;
-    if (!savedUser && (savedPortal === 'cybercafe' || savedPortal === 'superadmin' || savedPortal === 'reseller')) {
+    if (!savedUser && (savedPortal === 'cybercafe' || savedPortal === 'superadmin' || savedPortal === 'reseller' || savedPortal === 'customer')) {
       return 'landing';
+    }
+    if (savedPortal === 'customer') {
+      return parsedUser ? (parsedUser.role === 'SUPER_ADMIN' ? 'superadmin' : 'cybercafe') : 'landing';
     }
     // Strict Guard: Trial / Normal users CANNOT access Super Admin
     if (savedPortal === 'superadmin' && parsedUser?.role !== 'SUPER_ADMIN') {
