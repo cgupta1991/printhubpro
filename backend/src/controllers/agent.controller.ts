@@ -1120,8 +1120,8 @@ export class AgentController {
           paperInkStatus: parsedSettings.paperInkStatus || 'all_good',
           cashApproval: parsedSettings.cashApproval !== undefined ? Boolean(parsedSettings.cashApproval) : false,
           paidApproval: parsedSettings.paidApproval !== undefined ? Boolean(parsedSettings.paidApproval) : true,
-          bwPrinter: parsedSettings.bwPrinter || 'Canon imageRUNNER 2006 (A4/Legal)',
-          colorPrinter: parsedSettings.colorPrinter || 'Epson EcoTank L8050 Series',
+          bwPrinter: parsedSettings.bwPrinter || 'Choose a printer...',
+          colorPrinter: parsedSettings.colorPrinter || 'Choose a printer...',
           duplexPrinter: parsedSettings.duplexPrinter || 'Not using this',
           a3Printer: parsedSettings.a3Printer || 'Not using this',
           photo4x6Printer: parsedSettings.photo4x6Printer || 'Not using this',
@@ -1194,7 +1194,7 @@ export class AgentController {
         }
       }
 
-      const curColorPrinter = currentSettings.colorPrinter || 'Epson EcoTank L8050 Series';
+      const curColorPrinter = currentSettings.colorPrinter || 'Choose a printer...';
       if (
         caps &&
         !caps.multiPrinter &&

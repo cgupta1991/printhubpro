@@ -44,8 +44,8 @@ export const PrintAgentModal: React.FC<PrintAgentModalProps> = ({
   const [viewMode, setViewMode] = useState<'wizard' | 'dashboard'>(initialMode);
 
   // Wizard state (Screenshot 1)
-  const [wizardBwPrinter, setWizardBwPrinter] = useState('Canon imageRUNNER 2006 (A4/Legal)');
-  const [wizardColorPrinter, setWizardColorPrinter] = useState('Epson EcoTank L8050 Series');
+  const [wizardBwPrinter, setWizardBwPrinter] = useState('Choose a printer...');
+  const [wizardColorPrinter, setWizardColorPrinter] = useState('Choose a printer...');
   const [testPrintActive, setTestPrintActive] = useState<string | null>(null);
   const [testPrintMessage, setTestPrintMessage] = useState<string | null>(null);
 
@@ -59,12 +59,20 @@ export const PrintAgentModal: React.FC<PrintAgentModalProps> = ({
   const [copiedCode, setCopiedCode] = useState(false);
 
   // Printers in dashboard
-  const [dashBwPrinter, setDashBwPrinter] = useState(
-    () => localStorage.getItem('agent_dash_bw_printer') || 'Canon imageRUNNER 2006'
-  );
-  const [dashColorPrinter, setDashColorPrinter] = useState(
-    () => localStorage.getItem('agent_dash_color_printer') || 'Epson EcoTank L8050'
-  );
+  const [dashBwPrinter, setDashBwPrinter] = useState(() => {
+    const saved = localStorage.getItem('agent_dash_bw_printer') || '';
+    if (!saved || /imageRUNNER 2006|Epson EcoTank L8050|HP LaserJet Pro|Brother HL-L2321D|Canon PIXMA G30|HP Smart Tank 580/i.test(saved)) {
+      return 'Choose a printer...';
+    }
+    return saved;
+  });
+  const [dashColorPrinter, setDashColorPrinter] = useState(() => {
+    const saved = localStorage.getItem('agent_dash_color_printer') || '';
+    if (!saved || /imageRUNNER 2006|Epson EcoTank L8050|HP LaserJet Pro|Brother HL-L2321D|Canon PIXMA G30|HP Smart Tank 580/i.test(saved)) {
+      return 'Choose a printer...';
+    }
+    return saved;
+  });
   const [dashDuplex, setDashDuplex] = useState(
     () => localStorage.getItem('agent_dash_duplex_printer') || 'Not using this'
   );
@@ -192,6 +200,8 @@ export const PrintAgentModal: React.FC<PrintAgentModalProps> = ({
               names[0];
             setDashBwPrinter((prev) => (names.includes(prev) ? prev : preferred));
             setDashColorPrinter((prev) => (names.includes(prev) ? prev : preferred));
+            setWizardBwPrinter((prev) => (names.includes(prev) ? prev : preferred));
+            setWizardColorPrinter((prev) => (names.includes(prev) ? prev : preferred));
           }
           return { base, printers: names, defaultPrinter: defName };
         }
@@ -501,18 +511,14 @@ pause
                           onChange={(e) => setWizardBwPrinter(e.target.value)}
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600 transition"
                         >
-                          <option value="Canon imageRUNNER 2006 (A4/Legal)">
-                            Canon imageRUNNER 2006 (A4/Legal)
+                          <option value="Choose a printer...">
+                            {detectedPrinters.length === 0 ? 'Detecting PC printers (Start Desktop App)...' : 'Choose a printer...'}
                           </option>
-                          <option value="HP LaserJet Pro MFP M128fn">
-                            HP LaserJet Pro MFP M128fn
-                          </option>
-                          <option value="Brother HL-L2321D Laser">
-                            Brother HL-L2321D Laser
-                          </option>
-                          <option value="Microsoft Print to PDF">
-                            Microsoft Print to PDF
-                          </option>
+                          {detectedPrinters.map((p) => (
+                            <option key={`mod-wiz-bw-${p}`} value={p}>
+                              {p === detectedDefaultPrinter ? `${p} (Windows Default)` : p}
+                            </option>
+                          ))}
                         </select>
                       </div>
 
@@ -543,15 +549,14 @@ pause
                           onChange={(e) => setWizardColorPrinter(e.target.value)}
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600 transition"
                         >
-                          <option value="Epson EcoTank L8050 Series">
-                            Epson EcoTank L8050 Series (6-Color)
+                          <option value="Choose a printer...">
+                            {detectedPrinters.length === 0 ? 'Detecting PC printers (Start Desktop App)...' : 'Choose a printer...'}
                           </option>
-                          <option value="HP Smart Tank 580 All-in-One">
-                            HP Smart Tank 580 All-in-One
-                          </option>
-                          <option value="Canon PIXMA G3010">
-                            Canon PIXMA G3010 Ink Tank
-                          </option>
+                          {detectedPrinters.map((p) => (
+                            <option key={`mod-wiz-col-${p}`} value={p}>
+                              {p === detectedDefaultPrinter ? `${p} (Windows Default)` : p}
+                            </option>
+                          ))}
                           <option value="Not connected">
                             None (Black & White only shop)
                           </option>
@@ -791,18 +796,14 @@ pause
                             }}
                             className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
                           >
+                            <option value="Choose a printer...">
+                              {detectedPrinters.length === 0 ? 'Launch Desktop App to detect PC printers...' : 'Choose a printer...'}
+                            </option>
                             {detectedPrinters.map((p) => (
                               <option key={`mod-bw-${p}`} value={p}>
                                 {p === detectedDefaultPrinter ? `${p} (Default)` : p}
                               </option>
                             ))}
-                            {detectedPrinters.length === 0 && (
-                              <>
-                                <option value="Canon imageRUNNER 2006">Canon imageRUNNER 2006</option>
-                                <option value="HP LaserJet Pro MFP M128fn">HP LaserJet Pro M128fn</option>
-                                <option value="Brother HL-L2321D">Brother HL-L2321D</option>
-                              </>
-                            )}
                             {detectedPrinters.length > 0 && dashBwPrinter && !detectedPrinters.includes(dashBwPrinter) && (
                               <option value={dashBwPrinter}>{dashBwPrinter}</option>
                             )}
@@ -857,18 +858,14 @@ pause
                             }}
                             className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                           >
+                            <option value="Choose a printer...">
+                              {detectedPrinters.length === 0 ? 'Launch Desktop App to detect PC printers...' : 'Choose a printer...'}
+                            </option>
                             {detectedPrinters.map((p) => (
                               <option key={`mod-col-${p}`} value={p}>
                                 {p === detectedDefaultPrinter ? `${p} (Default)` : p}
                               </option>
                             ))}
-                            {detectedPrinters.length === 0 && (
-                              <>
-                                <option value="Epson EcoTank L8050">Epson EcoTank L8050</option>
-                                <option value="HP Smart Tank 580">HP Smart Tank 580</option>
-                                <option value="Canon PIXMA G3010">Canon PIXMA G3010</option>
-                              </>
-                            )}
                             {detectedPrinters.length > 0 && dashColorPrinter && !detectedPrinters.includes(dashColorPrinter) && (
                               <option value={dashColorPrinter}>{dashColorPrinter}</option>
                             )}

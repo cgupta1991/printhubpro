@@ -346,6 +346,7 @@ export const CustomerQrPortal: React.FC<CustomerQrPortalProps> = ({ lang, shopCo
       let previewUrl = isImage ? URL.createObjectURL(rawFile) : undefined;
       let originalPreviewUrl = previewUrl;
       let autoCropped = false;
+      let autoEnhanced = false;
       let removedAreaPercent = 0;
 
       if (isImage && autoCropOnUpload) {
@@ -353,7 +354,8 @@ export const CustomerQrPortal: React.FC<CustomerQrPortalProps> = ({ lang, shopCo
         uploadFile = cropRes.file;
         previewUrl = cropRes.previewUrl;
         originalPreviewUrl = cropRes.originalPreviewUrl;
-        autoCropped = cropRes.cropped;
+        autoCropped = cropRes.cropped && cropRes.removedAreaPercent > 0;
+        autoEnhanced = Boolean(cropRes.enhanced);
         removedAreaPercent = cropRes.removedAreaPercent;
       }
 
@@ -407,11 +409,15 @@ export const CustomerQrPortal: React.FC<CustomerQrPortalProps> = ({ lang, shopCo
             originalFile: isImage ? rawFile : undefined,
             autoCropped,
             removedAreaPercent,
-            isEnhanced: autoCropped,
+            isEnhanced: autoCropped || autoEnhanced,
             enhancementDetails: autoCropped
               ? lang === 'hi'
-                ? `✂️ ऑटो-क्रॉप: ${removedAreaPercent}% फालतू बैकग्राउंड हटाया गया`
-                : `✂️ Auto-Cropped (${removedAreaPercent}% extra border removed)`
+                ? `✂️ ऑटो-क्रॉप (-${removedAreaPercent}% बैकग्राउंड हटाया गया)${autoEnhanced ? ' • ✨ स्कैन क्लियर' : ''}`
+                : `✂️ Auto-Cropped (-${removedAreaPercent}% background removed)${autoEnhanced ? ' • ✨ Scan Enhanced' : ''}`
+              : autoEnhanced
+              ? lang === 'hi'
+                ? '✨ ऑटो-क्लीन डॉक्यूमेंट स्कैन'
+                : '✨ Auto-Cleaned Document Scan'
               : undefined,
           });
         }

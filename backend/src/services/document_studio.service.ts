@@ -31,6 +31,637 @@ export interface AutoCropBox {
   removedAreaPercent: number;
 }
 
+export interface QuadPoint {
+  x: number;
+  y: number;
+}
+
+export interface DetectedDocumentQuad {
+  detected: boolean;
+  corners: [QuadPoint, QuadPoint, QuadPoint, QuadPoint];
+  removedAreaPercent: number;
+  detectedSkewDeg: number;
+  isDocumentLikely: boolean;
+}
+
+function fitRobustEdgeLine(
+  pts: QuadPoint[],
+  hintDx: number,
+  hintDy: number
+): { a: number; b: number; c: number } | null {
+  if (pts.length < 4) return null;
+  let active = pts;
+  let a = -hintDy;
+  let b = hintDx;
+  let c = 0;
+
+  for (let iter = 0; iter < 3; iter++) {
+    if (active.length < 3) break;
+    let mx = 0;
+    let my = 0;
+    for (const p of active) {
+      mx += p.x;
+      my += p.y;
+    }
+    mx /= active.length;
+    my /= active.length;
+
+    let sxx = 0;
+    let syy = 0;
+    let sxy = 0;
+    for (const p of active) {
+      const dx = p.x - mx;
+      const dy = p.y - my;
+      sxx += dx * dx;
+      syy += dy * dy;
+      sxy += dx * dy;
+    }
+
+    const angle = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    const tx = Math.cos(angle);
+    const ty = Math.sin(angle);
+    const nx = -ty;
+    const ny = tx;
+    const varT = sxx * tx * tx + 2 * sxy * tx * ty + syy * ty * ty;
+    const varN = sxx * nx * nx + 2 * sxy * nx * ny + syy * ny * ny;
+    if (varN <= varT) {
+      a = nx;
+      b = ny;
+    } else {
+      a = tx;
+      b = ty;
+    }
+    c = -(a * mx + b * my);
+
+    if (iter < 2) {
+      const dists = active.map((p) => Math.abs(a * p.x + b * p.y + c)).sort((u, v) => u - v);
+      const med = dists[Math.floor(dists.length * 0.5)] || 0;
+      const thresh = Math.max(1.8, med * 2.1);
+      const next = active.filter((p) => Math.abs(a * p.x + b * p.y + c) <= thresh);
+      if (next.length >= Math.max(4, Math.floor(pts.length * 0.45))) {
+        active = next;
+      }
+    }
+  }
+  return { a, b, c };
+}
+
+function intersectEdgeLines(
+  l1: { a: number; b: number; c: number },
+  l2: { a: number; b: number; c: number }
+): QuadPoint | null {
+  const det = l1.a * l2.b - l2.a * l1.b;
+  if (Math.abs(det) < 1e-6) return null;
+  return {
+    x: (l1.b * l2.c - l2.b * l1.c) / det,
+    y: (l2.a * l1.c - l1.a * l2.c) / det,
+  };
+}
+
+function computeConvexHull2D(points: QuadPoint[]): QuadPoint[] {
+  if (points.length <= 3) return points;
+  const pts = points.slice().sort((a, b) => (a.x !== b.x ? a.x - b.x : a.y - b.y));
+  const cross = (o: QuadPoint, a: QuadPoint, b: QuadPoint) =>
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower: QuadPoint[] = [];
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+  const upper: QuadPoint[] = [];
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+function orderQuadCorners(pts: QuadPoint[]): [QuadPoint, QuadPoint, QuadPoint, QuadPoint] {
+  const cx = pts.reduce((s, p) => s + p.x, 0) / 4;
+  const cy = pts.reduce((s, p) => s + p.y, 0) / 4;
+  const sorted = pts
+    .slice()
+    .sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
+  let tlIdx = 0;
+  let bestSum = Infinity;
+  for (let i = 0; i < 4; i++) {
+    const s = sorted[i].x + sorted[i].y;
+    if (s < bestSum) {
+      bestSum = s;
+      tlIdx = i;
+    }
+  }
+  return [
+    sorted[tlIdx],
+    sorted[(tlIdx + 1) % 4],
+    sorted[(tlIdx + 2) % 4],
+    sorted[(tlIdx + 3) % 4],
+  ];
+}
+
+export function detectDocumentQuadFromRgba(
+  rgba: Uint8Array | Uint8ClampedArray,
+  dw: number,
+  dh: number,
+  origW: number = dw,
+  origH: number = dh
+): DetectedDocumentQuad {
+  const fail: DetectedDocumentQuad = {
+    detected: false,
+    corners: [
+      { x: 0, y: 0 },
+      { x: origW, y: 0 },
+      { x: origW, y: origH },
+      { x: 0, y: origH },
+    ],
+    removedAreaPercent: 0,
+    detectedSkewDeg: 0,
+    isDocumentLikely: false,
+  };
+  if (dw < 24 || dh < 24 || origW < 24 || origH < 24) return fail;
+
+  const total = dw * dh;
+  const lum = new Float32Array(total);
+  const sat = new Float32Array(total);
+
+  const Q = 6;
+  const borderHist = new Float32Array(Q * Q * Q);
+  const bx = Math.max(3, Math.round(dw * 0.045));
+  const by = Math.max(3, Math.round(dh * 0.045));
+  let borderSamples = 0;
+  const borderSats: number[] = [];
+
+  for (let y = 0; y < dh; y++) {
+    for (let x = 0; x < dw; x++) {
+      const idx = y * dw + x;
+      const p = idx * 4;
+      const r = rgba[p];
+      const g = rgba[p + 1];
+      const b = rgba[p + 2];
+      lum[idx] = 0.299 * r + 0.587 * g + 0.114 * b;
+      sat[idx] = Math.max(r, g, b) - Math.min(r, g, b);
+
+      if (rgba[p + 3] >= 20 && (x < bx || x >= dw - bx || y < by || y >= dh - by)) {
+        const qr = Math.min(Q - 1, Math.floor((r * Q) / 256));
+        const qg = Math.min(Q - 1, Math.floor((g * Q) / 256));
+        const qb = Math.min(Q - 1, Math.floor((b * Q) / 256));
+        borderHist[(qr * Q + qg) * Q + qb] += 1;
+        borderSamples++;
+        borderSats.push(sat[idx]);
+      }
+    }
+  }
+  if (borderSamples < 16) return fail;
+
+  borderSats.sort((a, b) => a - b);
+  const medBorderSat = borderSats[Math.floor(borderSats.length * 0.5)] || 0;
+
+  const smoothHist = new Float32Array(Q * Q * Q);
+  for (let r = 0; r < Q; r++) {
+    for (let g = 0; g < Q; g++) {
+      for (let b = 0; b < Q; b++) {
+        let sum = 0;
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dg = -1; dg <= 1; dg++) {
+            for (let db = -1; db <= 1; db++) {
+              const rr = r + dr;
+              const gg = g + dg;
+              const bb = b + db;
+              if (rr >= 0 && rr < Q && gg >= 0 && gg < Q && bb >= 0 && bb < Q) {
+                const w = dr === 0 && dg === 0 && db === 0 ? 1.0 : 0.3;
+                sum += borderHist[(rr * Q + gg) * Q + bb] * w;
+              }
+            }
+          }
+        }
+        smoothHist[(r * Q + g) * Q + b] = sum / borderSamples;
+      }
+    }
+  }
+
+  const fgMask = new Uint8Array(total);
+  for (let y = 0; y < dh; y++) {
+    for (let x = 0; x < dw; x++) {
+      const idx = y * dw + x;
+      const p = idx * 4;
+      if (rgba[p + 3] < 20) continue;
+      const qr = Math.min(Q - 1, Math.floor((rgba[p] * Q) / 256));
+      const qg = Math.min(Q - 1, Math.floor((rgba[p + 1] * Q) / 256));
+      const qb = Math.min(Q - 1, Math.floor((rgba[p + 2] * Q) / 256));
+      const borderFreq = smoothHist[(qr * Q + qg) * Q + qb];
+      const isPaper = sat[idx] <= 38 && lum[idx] >= 120;
+      if (borderFreq < 0.014 || (isPaper && borderFreq < 0.036)) {
+        fgMask[idx] = 1;
+      }
+    }
+  }
+
+  const morphOp = (src: Uint8Array, isDilate: boolean): Uint8Array => {
+    const out = new Uint8Array(total);
+    for (let y = 0; y < dh; y++) {
+      for (let x = 0; x < dw; x++) {
+        let hit = isDilate ? 0 : 1;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx;
+            const ny = y + dy;
+            const v = nx >= 0 && nx < dw && ny >= 0 && ny < dh ? src[ny * dw + nx] : 0;
+            if (isDilate && v === 1) {
+              hit = 1;
+              break;
+            }
+            if (!isDilate && v === 0) {
+              hit = 0;
+              break;
+            }
+          }
+          if ((isDilate && hit === 1) || (!isDilate && hit === 0)) break;
+        }
+        out[y * dw + x] = hit;
+      }
+    }
+    return out;
+  };
+
+  let cleanFg = morphOp(fgMask, false);
+  cleanFg = morphOp(cleanFg, true);
+  cleanFg = morphOp(cleanFg, true);
+  cleanFg = morphOp(cleanFg, false);
+
+  const visitedBg = new Uint8Array(total);
+  const qx: number[] = [];
+  const qy: number[] = [];
+  let qh = 0;
+  const seedBg = (x: number, y: number) => {
+    const idx = y * dw + x;
+    if (cleanFg[idx] === 0 && !visitedBg[idx]) {
+      visitedBg[idx] = 1;
+      qx.push(x);
+      qy.push(y);
+    }
+  };
+  for (let x = 0; x < dw; x++) {
+    seedBg(x, 0);
+    seedBg(x, dh - 1);
+  }
+  for (let y = 0; y < dh; y++) {
+    seedBg(0, y);
+    seedBg(dw - 1, y);
+  }
+  while (qh < qx.length) {
+    const cx = qx[qh];
+    const cy = qy[qh];
+    qh++;
+    const nbs = [
+      [cx + 1, cy],
+      [cx - 1, cy],
+      [cx, cy + 1],
+      [cx, cy - 1],
+    ];
+    for (const [nx, ny] of nbs) {
+      if (nx >= 0 && nx < dw && ny >= 0 && ny < dh) {
+        const ni = ny * dw + nx;
+        if (cleanFg[ni] === 0 && !visitedBg[ni]) {
+          visitedBg[ni] = 1;
+          qx.push(nx);
+          qy.push(ny);
+        }
+      }
+    }
+  }
+  const filledFg = new Uint8Array(total);
+  for (let i = 0; i < total; i++) filledFg[i] = visitedBg[i] ? 0 : 1;
+
+  const compId = new Int32Array(total).fill(-1);
+  let bestComp = -1;
+  let bestCount = 0;
+  let curComp = 0;
+  let compTouchTop = false;
+  let compTouchBot = false;
+
+  for (let y = 0; y < dh; y++) {
+    for (let x = 0; x < dw; x++) {
+      const startIdx = y * dw + x;
+      if (filledFg[startIdx] === 1 && compId[startIdx] < 0) {
+        const cqx = [x];
+        const cqy = [y];
+        let cqh = 0;
+        let tT = false;
+        let tB = false;
+        compId[startIdx] = curComp;
+        while (cqh < cqx.length) {
+          const cx = cqx[cqh];
+          const cy = cqy[cqh];
+          cqh++;
+          if (cy <= 1) tT = true;
+          if (cy >= dh - 2) tB = true;
+          const nbs = [
+            [cx + 1, cy],
+            [cx - 1, cy],
+            [cx, cy + 1],
+            [cx, cy - 1],
+          ];
+          for (const [nx, ny] of nbs) {
+            if (nx >= 0 && nx < dw && ny >= 0 && ny < dh) {
+              const ni = ny * dw + nx;
+              if (filledFg[ni] === 1 && compId[ni] < 0) {
+                compId[ni] = curComp;
+                cqx.push(nx);
+                cqy.push(ny);
+              }
+            }
+          }
+        }
+        if (cqx.length > bestCount) {
+          bestCount = cqx.length;
+          bestComp = curComp;
+          compTouchTop = tT;
+          compTouchBot = tB;
+        }
+        curComp++;
+      }
+    }
+  }
+
+  if (bestComp < 0 || bestCount < total * 0.12 || bestCount > total * 0.94) {
+    return fail;
+  }
+
+  let minY = dh;
+  let maxY = 0;
+  const boundaryPts: QuadPoint[] = [];
+  let compPaperCount = 0;
+  for (let y = 0; y < dh; y++) {
+    for (let x = 0; x < dw; x++) {
+      const idx = y * dw + x;
+      if (compId[idx] !== bestComp) continue;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (sat[idx] <= 34 && lum[idx] >= 120) compPaperCount++;
+      const isEdge =
+        x === 0 ||
+        x === dw - 1 ||
+        y === 0 ||
+        y === dh - 1 ||
+        compId[idx - 1] !== bestComp ||
+        compId[idx + 1] !== bestComp ||
+        compId[idx - dw] !== bestComp ||
+        compId[idx + dw] !== bestComp;
+      if (isEdge) boundaryPts.push({ x, y });
+    }
+  }
+
+  const cropH = maxY - minY + 1;
+  if (
+    (compTouchBot && !compTouchTop && minY > dh * 0.08) ||
+    (compTouchTop && !compTouchBot && maxY < dh * 0.92)
+  ) {
+    const rowWidth = (ry: number) => {
+      let c = 0;
+      for (let x = 0; x < dw; x++) if (compId[ry * dw + x] === bestComp) c++;
+      return c;
+    };
+    const headY = compTouchBot
+      ? Math.min(dh - 1, minY + Math.round(cropH * 0.12))
+      : Math.max(0, maxY - Math.round(cropH * 0.12));
+    const baseY = compTouchBot ? Math.max(0, dh - 4) : Math.min(dh - 1, 3);
+    if (medBorderSat > 24 && rowWidth(headY) < rowWidth(baseY) * 0.78) {
+      return fail;
+    }
+  }
+
+  if (boundaryPts.length < 16) return fail;
+  const hull = computeConvexHull2D(boundaryPts);
+  if (hull.length < 4) return fail;
+
+  const poly = hull.slice();
+  const triArea = (a: QuadPoint, b: QuadPoint, c: QuadPoint) =>
+    Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) * 0.5;
+  while (poly.length > 4) {
+    let minDropIdx = 0;
+    let minDropArea = Infinity;
+    for (let i = 0; i < poly.length; i++) {
+      const loss = triArea(
+        poly[(i - 1 + poly.length) % poly.length],
+        poly[i],
+        poly[(i + 1) % poly.length]
+      );
+      if (loss < minDropArea) {
+        minDropArea = loss;
+        minDropIdx = i;
+      }
+    }
+    poly.splice(minDropIdx, 1);
+  }
+  if (poly.length !== 4) return fail;
+
+  const initQuad = orderQuadCorners(poly);
+  const sidePts: [QuadPoint[], QuadPoint[], QuadPoint[], QuadPoint[]] = [[], [], [], []];
+  const sideThresh = Math.max(4, Math.min(dw, dh) * 0.055);
+  for (let s = 0; s < 4; s++) {
+    const pA = initQuad[s];
+    const pB = initQuad[(s + 1) % 4];
+    const ex = pB.x - pA.x;
+    const ey = pB.y - pA.y;
+    const eLen = Math.hypot(ex, ey);
+    if (eLen < 12) return fail;
+    const ux = ex / eLen;
+    const uy = ey / eLen;
+    for (const bp of boundaryPts) {
+      const vx = bp.x - pA.x;
+      const vy = bp.y - pA.y;
+      const t = (vx * ux + vy * uy) / eLen;
+      if (t >= 0.14 && t <= 0.86) {
+        const perp = Math.abs(vx * -uy + vy * ux);
+        if (perp <= sideThresh) sidePts[s].push(bp);
+      }
+    }
+  }
+
+  const lines = [0, 1, 2, 3].map((s) => {
+    const pA = initQuad[s];
+    const pB = initQuad[(s + 1) % 4];
+    return fitRobustEdgeLine(sidePts[s], pB.x - pA.x, pB.y - pA.y);
+  });
+
+  let finalQuadProbe: [QuadPoint, QuadPoint, QuadPoint, QuadPoint] = initQuad;
+  if (lines[0] && lines[1] && lines[2] && lines[3]) {
+    const cTL = intersectEdgeLines(lines[3], lines[0]);
+    const cTR = intersectEdgeLines(lines[0], lines[1]);
+    const cBR = intersectEdgeLines(lines[1], lines[2]);
+    const cBL = intersectEdgeLines(lines[2], lines[3]);
+    if (cTL && cTR && cBR && cBL) {
+      const refined = [cTL, cTR, cBR, cBL];
+      const okBounds = refined.every(
+        (p) => p.x >= -dw * 0.08 && p.x <= dw * 1.08 && p.y >= -dh * 0.08 && p.y <= dh * 1.08
+      );
+      if (okBounds) finalQuadProbe = [cTL, cTR, cBR, cBL];
+    }
+  }
+
+  let area2 = 0;
+  for (let i = 0; i < 4; i++) {
+    const p1 = finalQuadProbe[i];
+    const p2 = finalQuadProbe[(i + 1) % 4];
+    area2 += p1.x * p2.y - p2.x * p1.y;
+  }
+  const quadAreaProbe = Math.abs(area2) * 0.5;
+  if (quadAreaProbe < total * 0.12 || bestCount / quadAreaProbe < 0.72) {
+    return fail;
+  }
+
+  for (let i = 0; i < 4; i++) {
+    const prev = finalQuadProbe[(i + 3) % 4];
+    const cur = finalQuadProbe[i];
+    const next = finalQuadProbe[(i + 1) % 4];
+    const v1x = prev.x - cur.x;
+    const v1y = prev.y - cur.y;
+    const v2x = next.x - cur.x;
+    const v2y = next.y - cur.y;
+    const d1 = Math.hypot(v1x, v1y);
+    const d2 = Math.hypot(v2x, v2y);
+    if (d1 < dw * 0.12 || d2 < dh * 0.12) return fail;
+    const cos = (v1x * v2x + v1y * v2y) / (d1 * d2);
+    const deg = (Math.acos(Math.min(1, Math.max(-1, cos))) * 180) / Math.PI;
+    if (deg < 55 || deg > 125) return fail;
+  }
+
+  const sx = origW / dw;
+  const sy = origH / dh;
+  const cxO = finalQuadProbe.reduce((s, p) => s + p.x * sx, 0) / 4;
+  const cyO = finalQuadProbe.reduce((s, p) => s + p.y * sy, 0) / 4;
+  const corners = finalQuadProbe.map((p) => ({
+    x: Math.min(origW, Math.max(0, cxO + (p.x * sx - cxO) * 1.002)),
+    y: Math.min(origH, Math.max(0, cyO + (p.y * sy - cyO) * 1.002)),
+  })) as [QuadPoint, QuadPoint, QuadPoint, QuadPoint];
+
+  let origArea2 = 0;
+  for (let i = 0; i < 4; i++) {
+    const p1 = corners[i];
+    const p2 = corners[(i + 1) % 4];
+    origArea2 += p1.x * p2.y - p2.x * p1.y;
+  }
+  const origQuadArea = Math.abs(origArea2) * 0.5;
+  const removedAreaPercent = Math.max(0, Math.round((1 - origQuadArea / (origW * origH)) * 100));
+  const topAngleDeg = (Math.atan2(corners[1].y - corners[0].y, corners[1].x - corners[0].x) * 180) / Math.PI;
+  const detectedSkewDeg = Math.round(-topAngleDeg * 2) / 2;
+
+  if (removedAreaPercent < 4 && Math.abs(detectedSkewDeg) < 1.5) return fail;
+
+  return {
+    detected: true,
+    corners,
+    removedAreaPercent,
+    detectedSkewDeg,
+    isDocumentLikely: compPaperCount / Math.max(1, bestCount) >= 0.35,
+  };
+}
+
+function solveHomographyMatrix(
+  dstPts: [QuadPoint, QuadPoint, QuadPoint, QuadPoint],
+  srcPts: [QuadPoint, QuadPoint, QuadPoint, QuadPoint]
+): number[] | null {
+  const A: number[][] = [];
+  const b: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const { x, y } = dstPts[i];
+    const { x: u, y: v } = srcPts[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]);
+    b.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]);
+    b.push(v);
+  }
+  const n = 8;
+  for (let i = 0; i < n; i++) {
+    let maxRow = i;
+    for (let k = i + 1; k < n; k++) {
+      if (Math.abs(A[k][i]) > Math.abs(A[maxRow][i])) maxRow = k;
+    }
+    const tmpA = A[i];
+    A[i] = A[maxRow];
+    A[maxRow] = tmpA;
+    const tmpB = b[i];
+    b[i] = b[maxRow];
+    b[maxRow] = tmpB;
+    if (Math.abs(A[i][i]) < 1e-10) return null;
+    for (let k = i + 1; k < n; k++) {
+      const f = A[k][i] / A[i][i];
+      for (let j = i; j < n; j++) A[k][j] -= f * A[i][j];
+      b[k] -= f * b[i];
+    }
+  }
+  const h = new Array(8).fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    let s = b[i];
+    for (let j = i + 1; j < n; j++) s -= A[i][j] * h[j];
+    h[i] = s / A[i][i];
+  }
+  return [...h, 1];
+}
+
+export function warpPerspectiveRgba(
+  srcRgba: Uint8Array | Uint8ClampedArray,
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+  corners: [QuadPoint, QuadPoint, QuadPoint, QuadPoint]
+): Uint8Array {
+  const out = new Uint8Array(dstW * dstH * 4);
+  const H = solveHomographyMatrix(
+    [
+      { x: 0, y: 0 },
+      { x: dstW - 1, y: 0 },
+      { x: dstW - 1, y: dstH - 1 },
+      { x: 0, y: dstH - 1 },
+    ],
+    corners
+  );
+  if (!H) return out;
+
+  for (let y = 0; y < dstH; y++) {
+    for (let x = 0; x < dstW; x++) {
+      const wDiv = H[6] * x + H[7] * y + H[8];
+      const sx = (H[0] * x + H[1] * y + H[2]) / wDiv;
+      const sy = (H[3] * x + H[4] * y + H[5]) / wDiv;
+      const dp = (y * dstW + x) * 4;
+      const x0 = Math.floor(sx);
+      const y0 = Math.floor(sy);
+      if (x0 < 0 || x0 >= srcW || y0 < 0 || y0 >= srcH) {
+        out[dp] = 255;
+        out[dp + 1] = 255;
+        out[dp + 2] = 255;
+        out[dp + 3] = 255;
+        continue;
+      }
+      const x1 = Math.min(srcW - 1, x0 + 1);
+      const y1 = Math.min(srcH - 1, y0 + 1);
+      const tx = sx - x0;
+      const ty = sy - y0;
+      const w00 = (1 - tx) * (1 - ty);
+      const w10 = tx * (1 - ty);
+      const w01 = (1 - tx) * ty;
+      const w11 = tx * ty;
+      const p00 = (y0 * srcW + x0) * 4;
+      const p10 = (y0 * srcW + x1) * 4;
+      const p01 = (y1 * srcW + x0) * 4;
+      const p11 = (y1 * srcW + x1) * 4;
+      out[dp] = Math.round(srcRgba[p00] * w00 + srcRgba[p10] * w10 + srcRgba[p01] * w01 + srcRgba[p11] * w11);
+      out[dp + 1] = Math.round(srcRgba[p00 + 1] * w00 + srcRgba[p10 + 1] * w10 + srcRgba[p01 + 1] * w01 + srcRgba[p11 + 1] * w11);
+      out[dp + 2] = Math.round(srcRgba[p00 + 2] * w00 + srcRgba[p10 + 2] * w10 + srcRgba[p01 + 2] * w01 + srcRgba[p11 + 2] * w11);
+      out[dp + 3] = 255;
+    }
+  }
+  return out;
+}
+
 /**
  * Estimates document/card tilt angle (-16..+16 deg) via folded gradient orientation histogram.
  * Returns counter-rotation deskew angle (e.g. -8 to straighten a +8 deg tilted doc), or 0 if straight/uncertain.
@@ -1387,7 +2018,61 @@ export class DocumentStudioService {
       };
     }
 
-    // Automatic skew / tilt detection (-16..+16 deg) for crooked mobile shots
+    // 1. Try 4-corner perspective quad rectification first (handles patterned mats, bedsheets, skew & perspective)
+    const { data: qProbeRgba, info: qProbeInfo } = await sharp(workingBuf)
+      .ensureAlpha()
+      .resize({ width: 360, height: 360, fit: 'inside' })
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+
+    const quad = detectDocumentQuadFromRgba(
+      qProbeRgba,
+      qProbeInfo.width,
+      qProbeInfo.height,
+      origW,
+      origH
+    );
+
+    if (quad.detected) {
+      const [tl, tr, br, bl] = quad.corners;
+      const rawOutW = Math.max(
+        Math.hypot(tr.x - tl.x, tr.y - tl.y),
+        Math.hypot(br.x - bl.x, br.y - bl.y)
+      );
+      const rawOutH = Math.max(
+        Math.hypot(bl.x - tl.x, bl.y - tl.y),
+        Math.hypot(br.x - tr.x, br.y - tr.y)
+      );
+      const capScale = Math.min(1, 2400 / Math.max(rawOutW, rawOutH, 1));
+      const outW = Math.max(20, Math.round(rawOutW * capScale));
+      const outH = Math.max(20, Math.round(rawOutH * capScale));
+
+      const { data: fullRgba } = await sharp(workingBuf)
+        .ensureAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      const warpedRgba = warpPerspectiveRgba(fullRgba, origW, origH, outW, outH, quad.corners);
+      const { data: qOutBuf, info: qOutInfo } = await sharp(warpedRgba, {
+        raw: { width: outW, height: outH, channels: 4 },
+      })
+        .flatten({ background: '#ffffff' })
+        .jpeg({ quality: 94 })
+        .withMetadata({ density: 300 })
+        .toBuffer({ resolveWithObject: true });
+
+      return {
+        outputBuffer: qOutBuf,
+        width: qOutInfo.width,
+        height: qOutInfo.height,
+        originalWidth: origW,
+        originalHeight: origH,
+        cropped: true,
+        removedAreaPercent: quad.removedAreaPercent,
+        detectedSkewDeg: quad.detectedSkewDeg,
+      };
+    }
+
+    // 2. Fallback: Automatic skew / tilt detection (-16..+16 deg) + BFS Stage 1-3 crop
     const { data: skewRgba, info: skewInfo } = await sharp(workingBuf)
       .ensureAlpha()
       .resize({ width: 200, height: 200, fit: 'inside' })

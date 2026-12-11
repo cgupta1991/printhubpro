@@ -133,10 +133,20 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
 
   // Printers in dashboard
   const [dashBwPrinter, setDashBwPrinter] = useState<string>(() => {
-    return localStorage.getItem('agent_dash_bw_printer') || 'Canon imageRUNNER 2006 (A4/Legal)';
+    const saved = localStorage.getItem('agent_dash_bw_printer') || '';
+    if (!saved || /imageRUNNER 2006|Epson EcoTank L8050|HP LaserJet Pro|Canon PIXMA G30|HP Smart Tank 580/i.test(saved)) {
+      localStorage.removeItem('agent_dash_bw_printer');
+      return 'Choose a printer...';
+    }
+    return saved;
   });
   const [dashColorPrinter, setDashColorPrinter] = useState<string>(() => {
-    return localStorage.getItem('agent_dash_color_printer') || 'Epson EcoTank L8050 Series';
+    const saved = localStorage.getItem('agent_dash_color_printer') || '';
+    if (!saved || /imageRUNNER 2006|Epson EcoTank L8050|HP LaserJet Pro|Canon PIXMA G30|HP Smart Tank 580/i.test(saved)) {
+      localStorage.removeItem('agent_dash_color_printer');
+      return 'Choose a printer...';
+    }
+    return saved;
   });
   const [dashDuplexPrinter, setDashDuplexPrinter] = useState<string>(() => {
     return localStorage.getItem('agent_dash_duplex_printer') || 'Not using this';
@@ -1820,19 +1830,16 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
                       }}
                       className="flex-1 p-2 rounded-lg border border-amber-300 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-amber-400"
                     >
-                      <option value="Choose a printer...">Choose a printer...</option>
+                      <option value="Choose a printer...">
+                        {detectedHardwarePrinters.length === 0
+                          ? 'Detecting PC printers (Start Desktop App)...'
+                          : 'Choose a printer...'}
+                      </option>
                       {detectedHardwarePrinters.map((p) => (
                         <option key={`hw-bw-${p}`} value={p}>
                           {p === detectedDefaultPrinter ? `${p} (Windows Default)` : p}
                         </option>
                       ))}
-                      {detectedHardwarePrinters.length === 0 && (
-                        <>
-                          <option value="Canon imageRUNNER 2006 (A4/Legal)">Canon imageRUNNER 2006 (A4/Legal)</option>
-                          <option value="HP LaserJet Pro M128fn (A4)">HP LaserJet Pro M128fn (A4)</option>
-                          <option value="Microsoft Print to PDF">Microsoft Print to PDF</option>
-                        </>
-                      )}
                       {dashBwPrinter !== 'Choose a printer...' &&
                         detectedHardwarePrinters.length > 0 &&
                         !detectedHardwarePrinters.includes(dashBwPrinter) && (
@@ -1904,19 +1911,16 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
                       }}
                       className="flex-1 p-2 rounded-lg border border-amber-300 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-amber-400 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed"
                     >
-                      <option value="Choose a printer...">Choose a printer...</option>
+                      <option value="Choose a printer...">
+                        {detectedHardwarePrinters.length === 0
+                          ? 'Detecting PC printers (Start Desktop App)...'
+                          : 'Choose a printer...'}
+                      </option>
                       {detectedHardwarePrinters.map((p) => (
                         <option key={`hw-col-${p}`} value={p}>
                           {p === detectedDefaultPrinter ? `${p} (Windows Default)` : p}
                         </option>
                       ))}
-                      {detectedHardwarePrinters.length === 0 && (
-                        <>
-                          <option value="Epson EcoTank L8050 Series">Epson EcoTank L8050 Series</option>
-                          <option value="Canon PIXMA G3000 Series">Canon PIXMA G3000 Series</option>
-                          <option value="HP Smart Tank 580">HP Smart Tank 580</option>
-                        </>
-                      )}
                       {dashColorPrinter !== 'Choose a printer...' &&
                         detectedHardwarePrinters.length > 0 &&
                         !detectedHardwarePrinters.includes(dashColorPrinter) && (
@@ -2759,19 +2763,16 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
                         onChange={(e) => setWizardBwPrinter(e.target.value)}
                         className="flex-1 px-4 py-3 rounded-xl border border-slate-300 bg-white text-slate-800 font-semibold text-xs sm:text-sm shadow-2xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                       >
-                        <option value="Choose a printer...">Choose a printer...</option>
+                        <option value="Choose a printer...">
+                          {detectedHardwarePrinters.length === 0
+                            ? 'Detecting PC printers (Start Desktop App)...'
+                            : 'Choose a printer...'}
+                        </option>
                         {detectedHardwarePrinters.map((p) => (
                           <option key={`wiz-bw-${p}`} value={p}>
                             {p === detectedDefaultPrinter ? `${p} (Windows Default)` : p}
                           </option>
                         ))}
-                        {detectedHardwarePrinters.length === 0 && (
-                          <>
-                            <option value="Canon imageRUNNER 2006 (A4/Legal)">Canon imageRUNNER 2006 (A4/Legal)</option>
-                            <option value="HP LaserJet Pro M128fn (A4)">HP LaserJet Pro M128fn (A4)</option>
-                            <option value="Microsoft Print to PDF">Microsoft Print to PDF</option>
-                          </>
-                        )}
                       </select>
                       <div className="flex items-center space-x-1.5 shrink-0 text-xs font-bold text-emerald-600">
                         <span className="w-2 h-2 rounded-full bg-emerald-500" />
@@ -2804,19 +2805,16 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
                         onChange={(e) => setWizardColorPrinter(e.target.value)}
                         className="flex-1 px-4 py-3 rounded-xl border border-slate-300 bg-white text-slate-800 font-semibold text-xs sm:text-sm shadow-2xs focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                       >
-                        <option value="Choose a printer...">Choose a printer...</option>
+                        <option value="Choose a printer...">
+                          {detectedHardwarePrinters.length === 0
+                            ? 'Detecting PC printers (Start Desktop App)...'
+                            : 'Choose a printer...'}
+                        </option>
                         {detectedHardwarePrinters.map((p) => (
                           <option key={`wiz-col-${p}`} value={p}>
                             {p === detectedDefaultPrinter ? `${p} (Windows Default)` : p}
                           </option>
                         ))}
-                        {detectedHardwarePrinters.length === 0 && (
-                          <>
-                            <option value="Epson EcoTank L8050 Series">Epson EcoTank L8050 Series (6-Color)</option>
-                            <option value="Canon PIXMA G3000 Series">Canon PIXMA G3000 Series</option>
-                            <option value="HP Smart Tank 580">HP Smart Tank 580</option>
-                          </>
-                        )}
                       </select>
                       <div className="flex items-center space-x-1.5 shrink-0 text-xs font-bold text-emerald-600">
                         <span className={`w-2 h-2 rounded-full ${planCapabilities.multiPrinter ? 'bg-emerald-500' : 'bg-slate-400'}`} />
