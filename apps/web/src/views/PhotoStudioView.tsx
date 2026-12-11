@@ -104,6 +104,7 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
 
   const [rawPhotoUrl, setRawPhotoUrl] = useState<string>('');
   const [tilePreviewUrl, setTilePreviewUrl] = useState<string>('');
+  const [sheetPreviewUrl, setSheetPreviewUrl] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Initialize crisp placeholder portrait on first load
@@ -186,6 +187,8 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
     const usedCols =
       sheetTemplate === 'SHEET_A4_16_PHOTOS' && chosen.cols >= 4 && activeCount <= 16
         ? 4
+        : sheetTemplate === 'SHEET_A4_32_PHOTOS' && chosen.cols >= 4 && activePreset.widthMm <= 26
+        ? 4
         : sheetTemplate === 'SHEET_4X6_8_PHOTOS' && chosen.cols >= 4 && activeCount <= 8
         ? 4
         : chosen.cols;
@@ -258,6 +261,65 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
     studioBgHex,
   ]);
 
+  // Shared exact millimeter sheet packer (used for WYSIWYG live preview AND 300-DPI Print Direct)
+  const buildPackedSheetCanvas = (tileImg: HTMLImageElement, targetDpi: number = 300): HTMLCanvasElement => {
+    const pxPerMm = targetDpi / 25.4;
+    const sheetWpx = Math.max(60, Math.round(sheetLayout.sheetWmm * pxPerMm));
+    const sheetHpx = Math.max(60, Math.round(sheetLayout.sheetHmm * pxPerMm));
+    const tileWpx = Math.max(20, Math.round(activePreset.widthMm * pxPerMm));
+    const tileHpx = Math.max(20, Math.round(activePreset.heightMm * pxPerMm));
+
+    const sheetCanvas = document.createElement('canvas');
+    sheetCanvas.width = sheetWpx;
+    sheetCanvas.height = sheetHpx;
+    const ctx = sheetCanvas.getContext('2d');
+    if (!ctx) return sheetCanvas;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, sheetWpx, sheetHpx);
+
+    const freeW = Math.max(0, sheetWpx - sheetLayout.cols * tileWpx);
+    const freeH = Math.max(0, sheetHpx - sheetLayout.rows * tileHpx);
+    const gapX = freeW / (sheetLayout.cols + 1);
+    const gapY = freeH / (sheetLayout.rows + 1);
+
+    let placed = 0;
+    for (let r = 0; r < sheetLayout.rows; r++) {
+      for (let c = 0; c < sheetLayout.cols; c++) {
+        if (placed >= sheetLayout.count) break;
+        const x = Math.round(gapX + c * (tileWpx + gapX));
+        const y = Math.round(gapY + r * (tileHpx + gapY));
+        ctx.drawImage(tileImg, x, y, tileWpx, tileHpx);
+        ctx.save();
+        ctx.strokeStyle = '#94A3B8';
+        ctx.lineWidth = targetDpi >= 250 ? 2 : 1.25;
+        ctx.setLineDash(targetDpi >= 250 ? [8, 8] : [5, 5]);
+        ctx.strokeRect(x, y, tileWpx, tileHpx);
+        ctx.restore();
+        placed++;
+      }
+    }
+    return sheetCanvas;
+  };
+
+  // Update WYSIWYG full sheet preview whenever single tile or grid geometry updates
+  useEffect(() => {
+    if (!tilePreviewUrl) return;
+    let cancelled = false;
+    const buildSheetPreview = async () => {
+      const tileImg = await loadHtmlImage(tilePreviewUrl);
+      if (cancelled) return;
+      const previewCanvas = buildPackedSheetCanvas(tileImg, 130);
+      if (!cancelled) {
+        setSheetPreviewUrl(previewCanvas.toDataURL('image/jpeg', 0.92));
+      }
+    };
+    buildSheetPreview().catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [tilePreviewUrl, sheetLayout, activePreset]);
+
   const handlePresetChange = (nextPresetId: string) => {
     setSelectedPreset(nextPresetId);
     if (nextPresetId === 'PHOTO_4X6') {
@@ -314,31 +376,40 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
     setStudioBgHex(null);
   };
 
-  const generatePrintReadyPdfBase64 = async (): Promise<string | null> => {
-    if (!tilePreviewUrl) return null;
+  const generatePrintReadyPdfBase64 = async (): Promise<{ pdfBase64: string | null; error?: string }> => {
+    if (!tilePreviewUrl) return { pdfBase64: null, error: 'Photo tile not ready yet' };
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    let shopCode = '';
+    try {
+      const token = localStorage.getItem('token');
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const u = JSON.parse(localStorage.getItem('user') || 'null');
+      if (u?.shopCode) shopCode = u.shopCode;
+    } catch {}
     const res = await fetch('/api/v1/studio/photo/render-sheet', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         presetId: selectedPreset,
         sheetTemplateId: sheetTemplate,
         copies: sheetLayout.count,
         addCutGuides: true,
+        shopCode,
         imageBase64: tilePreviewUrl,
       }),
     });
     const data = await res.json();
-    if (data.success && data.data?.pdfBase64) {
-      return data.data.pdfBase64 as string;
+    if (res.ok && data.success && data.data?.pdfBase64) {
+      return { pdfBase64: data.data.pdfBase64 as string };
     }
-    return null;
+    return { pdfBase64: null, error: data?.error || `Server error (${res.status})` };
   };
 
   const handleDownloadPdf = async () => {
     if (!tilePreviewUrl) return;
     setIsExporting(true);
     try {
-      const pdfBase64 = await generatePrintReadyPdfBase64();
+      const { pdfBase64, error } = await generatePrintReadyPdfBase64();
       if (pdfBase64) {
         const byteCharacters = atob(pdfBase64);
         const byteNumbers = new Array(byteCharacters.length);
@@ -351,10 +422,10 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
         link.download = `Photo_Sheet_${selectedPreset}_${sheetLayout.count}x_${Date.now()}.pdf`;
         link.click();
       } else {
-        alert('Failed to generate print-ready PDF');
+        alert(error || 'Failed to generate print-ready PDF');
       }
-    } catch {
-      alert('Failed to generate print-ready PDF');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to generate print-ready PDF');
     } finally {
       setIsExporting(false);
     }
@@ -366,39 +437,7 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
     setIsPrinting(true);
     try {
       const tileImg = await loadHtmlImage(tilePreviewUrl);
-      const sheetWpx = Math.round(sheetLayout.sheetWmm * MM_TO_PX_300DPI);
-      const sheetHpx = Math.round(sheetLayout.sheetHmm * MM_TO_PX_300DPI);
-      const tileWpx = Math.round(activePreset.widthMm * MM_TO_PX_300DPI);
-      const tileHpx = Math.round(activePreset.heightMm * MM_TO_PX_300DPI);
-
-      const sheetCanvas = document.createElement('canvas');
-      sheetCanvas.width = sheetWpx;
-      sheetCanvas.height = sheetHpx;
-      const ctx = sheetCanvas.getContext('2d');
-      if (!ctx) return;
-
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, sheetWpx, sheetHpx);
-
-      const freeW = Math.max(0, sheetWpx - sheetLayout.cols * tileWpx);
-      const freeH = Math.max(0, sheetHpx - sheetLayout.rows * tileHpx);
-      const gapX = freeW / (sheetLayout.cols + 1);
-      const gapY = freeH / (sheetLayout.rows + 1);
-
-      let placed = 0;
-      for (let r = 0; r < sheetLayout.rows; r++) {
-        for (let c = 0; c < sheetLayout.cols; c++) {
-          if (placed >= sheetLayout.count) break;
-          const x = Math.round(gapX + c * (tileWpx + gapX));
-          const y = Math.round(gapY + r * (tileHpx + gapY));
-          ctx.drawImage(tileImg, x, y, tileWpx, tileHpx);
-          ctx.strokeStyle = '#94A3B8';
-          ctx.lineWidth = 2;
-          ctx.setLineDash([8, 8]);
-          ctx.strokeRect(x, y, tileWpx, tileHpx);
-          placed++;
-        }
-      }
+      const sheetCanvas = buildPackedSheetCanvas(tileImg, 300);
 
       const rawBlob: Blob | null = await new Promise((resolve) =>
         sheetCanvas.toBlob(resolve, 'image/jpeg', 0.96)
@@ -792,46 +831,29 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
             </div>
           </div>
 
-          {/* Interactive Sheet Canvas matching exact physical millimeter ratio */}
+          {/* WYSIWYG Exact Millimeter Print Sheet Preview */}
           <div className="flex-1 flex items-center justify-center p-4 bg-slate-950/70 rounded-xl border border-slate-800 min-h-[380px]">
-            <div
-              className="bg-white rounded-lg shadow-2xl p-3 border-2 border-slate-300 relative transition-all duration-300 flex items-center justify-center"
-              style={{
-                aspectRatio: `${sheetLayout.sheetWmm} / ${sheetLayout.sheetHmm}`,
-                width: sheetLayout.orientation === 'landscape' ? 'min(100%, 460px)' : 'min(100%, 340px)',
-                maxHeight: '460px',
-              }}
-            >
+            {sheetPreviewUrl ? (
               <div
-                className="grid w-full h-full place-items-center"
+                className="bg-white rounded-lg shadow-2xl p-1.5 border-2 border-slate-300 relative transition-all duration-300 flex items-center justify-center overflow-hidden"
                 style={{
-                  gridTemplateColumns: `repeat(${sheetLayout.cols}, minmax(0, 1fr))`,
-                  gridTemplateRows: `repeat(${sheetLayout.rows}, minmax(0, 1fr))`,
-                  gap: sheetLayout.count <= 1 ? '0px' : '6px',
+                  aspectRatio: `${sheetLayout.sheetWmm} / ${sheetLayout.sheetHmm}`,
+                  width: sheetLayout.orientation === 'landscape' ? 'min(100%, 480px)' : 'min(100%, 340px)',
+                  maxHeight: '460px',
                 }}
               >
-                {Array.from({ length: sheetLayout.count }).map((_, idx) => (
-                  <div
-                    key={idx}
-                    className="border border-dashed border-slate-400/70 overflow-hidden flex items-center justify-center bg-slate-100 relative shadow-sm max-w-full max-h-full"
-                    style={{
-                      aspectRatio: `${activePreset.widthMm} / ${activePreset.heightMm}`,
-                      height: '100%',
-                    }}
-                  >
-                    {tilePreviewUrl ? (
-                      <img
-                        src={tilePreviewUrl}
-                        alt="passport-thumb"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <ImageIcon className="w-6 h-6 text-slate-400" />
-                    )}
-                  </div>
-                ))}
+                <img
+                  src={sheetPreviewUrl}
+                  alt="Print sheet layout preview"
+                  className="w-full h-full object-contain rounded"
+                />
               </div>
-            </div>
+            ) : (
+              <div className="flex flex-col items-center justify-center text-slate-400 py-16">
+                <ImageIcon className="w-8 h-8 mb-2 opacity-60" />
+                <span className="text-xs">Preparing exact millimeter preview...</span>
+              </div>
+            )}
           </div>
 
           {/* Export & Actions Footer */}
