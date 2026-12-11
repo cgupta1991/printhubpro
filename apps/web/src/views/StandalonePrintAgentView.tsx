@@ -30,7 +30,7 @@ import {
   Sparkles,
   Pencil,
 } from 'lucide-react';
-import { CounterStandeeModal } from '../components/CounterStandeeModal';
+import { CounterStandeeModal, resolvePublicWebOrigin } from '../components/CounterStandeeModal';
 import { UpgradePlanModal } from '../components/UpgradePlanModal';
 import { PlanCapabilities, resolvePlanCapabilities } from '../utils/planCapabilities';
 
@@ -180,12 +180,13 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
   const [installedAgentVersion, setInstalledAgentVersion] = useState<string>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
-      return params.get('agentVersion') || params.get('version') || 'v3.7.0';
+      return params.get('agentVersion') || params.get('version') || 'v3.8.0';
     } catch {
-      return 'v3.7.0';
+      return 'v3.8.0';
     }
   });
   const [desktopBridgeConnected, setDesktopBridgeConnected] = useState(false);
+  const [publicWebUrl, setPublicWebUrl] = useState<string>(() => resolvePublicWebOrigin());
   const [detectedHardwarePrinters, setDetectedHardwarePrinters] = useState<string[]>([]);
   const [detectedDefaultPrinter, setDetectedDefaultPrinter] = useState<string>('');
   const [otaInfo, setOtaInfo] = useState<{
@@ -364,6 +365,12 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
           const defName = typeof data.defaultPrinter === 'string' ? data.defaultPrinter : '';
           setDetectedHardwarePrinters(names);
           setDetectedDefaultPrinter(defName);
+          const candidateOrigin = data.webUrl || data.apiUrl || '';
+          if (candidateOrigin && !/localhost|127\.0\.0\.1/i.test(String(candidateOrigin))) {
+            const cleanOrigin = String(candidateOrigin).trim().replace(/\/+$/, '');
+            localStorage.setItem('agent_public_web_url', cleanOrigin);
+            setPublicWebUrl(cleanOrigin);
+          }
           return { connected: true, base: candidate, printers: names, defaultPrinter: defName };
         }
       } catch {
@@ -869,18 +876,19 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
 
   const handleInstallSoftwareUpdate = async () => {
     const dlUrl = otaInfo?.downloadUrl || '/downloads/PrintAgent-Setup.exe';
+    const inPlaceUrl = otaInfo?.standaloneUrl || otaInfo?.downloadUrl || '/downloads/PrintAgent.exe';
     if (desktopBridgeConnected) {
       setIsInstallingUpdate(true);
-      setOtaStatusMessage(`Downloading & installing ${otaInfo?.currentVersion || 'latest update'} via PC Agent...`);
+      setOtaStatusMessage(`Downloading & auto-installing ${otaInfo?.currentVersion || 'latest update'}...`);
       try {
         const res = await fetch(`${getDesktopBridgeBase()}/update/install`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ downloadUrl: dlUrl }),
+          body: JSON.stringify({ downloadUrl: inPlaceUrl }),
         });
         const data = await res.json();
         if (data?.success) {
-          setOtaStatusMessage(`✓ Update ${otaInfo?.currentVersion} installing now! Agent will relaunch automatically in a few seconds.`);
+          setOtaStatusMessage(`✓ Update ${otaInfo?.currentVersion} installing seamlessly! Software will relaunch automatically.`);
           return;
         }
       } catch {
@@ -1357,7 +1365,7 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
               title="Install Windows Desktop Software (.exe) for System Tray, Auto-Start & Direct USB Printing"
             >
               <Download className="w-2.5 h-2.5" />
-              <span>Download PC Setup ({otaInfo?.currentVersion || 'v3.7.0'})</span>
+              <span>Download PC Setup ({otaInfo?.currentVersion || 'v3.8.0'})</span>
             </a>
           )}
         </div>
@@ -2062,18 +2070,29 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
                 {/* Your Shop QR Card */}
                 <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs flex flex-col justify-between">
                   <div>
-                    <div className="w-14 h-14 bg-slate-50 rounded-xl p-2 border border-slate-200 mb-2.5">
-                      <QrCode className="w-full h-full text-slate-800" />
+                    <div className="w-16 h-16 bg-white rounded-xl p-1 border border-slate-200 mb-2 overflow-hidden">
+                      <img
+                        src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(
+                          `${resolvePublicWebOrigin(publicWebUrl)}/?portal=customer&shop=${encodeURIComponent(
+                            getResolvedShopCode() || shopCode || 'SHOP'
+                          )}`
+                        )}`}
+                        alt="Shop QR"
+                        className="w-full h-full object-contain"
+                      />
                     </div>
                     <h4 className="font-bold text-xs text-slate-900">Your Shop QR</h4>
                     <p className="text-[10px] text-slate-400 leading-tight mt-0.5">
                       Customers scan it to send files
                     </p>
+                    <p className="text-[9px] font-mono text-indigo-600 truncate mt-1" title={`${resolvePublicWebOrigin(publicWebUrl)}/?portal=customer&shop=${getResolvedShopCode() || shopCode}`}>
+                      {`${resolvePublicWebOrigin(publicWebUrl).replace(/^https?:\/\//i, '')}/?portal=customer&shop=${getResolvedShopCode() || shopCode}`}
+                    </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setIsStandeeModalOpen(true)}
-                    className="text-blue-600 hover:text-blue-800 text-[11px] font-bold underline mt-3 block text-left"
+                    className="text-blue-600 hover:text-blue-800 text-[11px] font-bold underline mt-2 block text-left"
                   >
                     Download Poster
                   </button>
@@ -2930,6 +2949,7 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
         shopName={shopName}
         shopCode={shopCode}
         upiId={`${shopCode.toLowerCase()}@upi`}
+        publicPortalBaseUrl={publicWebUrl}
         lang={lang}
       />
     </div>

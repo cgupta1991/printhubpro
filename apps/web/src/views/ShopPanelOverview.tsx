@@ -37,7 +37,7 @@ import {
   Gauge,
 } from 'lucide-react';
 import { PrintAgentModal } from '../components/PrintAgentModal';
-import { CounterStandeeModal } from '../components/CounterStandeeModal';
+import { CounterStandeeModal, resolvePublicWebOrigin } from '../components/CounterStandeeModal';
 import { UpgradePlanModal } from '../components/UpgradePlanModal';
 
 interface ShopPanelOverviewProps {
@@ -370,7 +370,7 @@ export const ShopPanelOverview: React.FC<ShopPanelOverviewProps> = ({
             <div className="w-24 h-24 bg-white border border-slate-200 rounded-xl p-1 flex items-center justify-center shadow-xs overflow-hidden">
               <img
                 src={`https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(
-                  `${window.location.origin}/?portal=customer&shop=${effectiveShopCode}`
+                  `${resolvePublicWebOrigin()}/?portal=customer&shop=${effectiveShopCode}`
                 )}`}
                 alt="Shop QR"
                 className="w-full h-full object-contain"

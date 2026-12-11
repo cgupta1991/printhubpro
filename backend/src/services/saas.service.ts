@@ -328,12 +328,13 @@ export const DEFAULT_PRICING_CMS: any = {
     enforceCounterApproval: false,
   },
   releases: {
-    currentVersion: 'v3.7.0',
+    currentVersion: 'v3.8.0',
     channel: 'STABLE',
-    releaseDate: '2026-12-10',
+    releaseDate: '2026-12-11',
     minSupportedVersion: 'v3.0.0',
     forceUpdate: false,
-    releaseNotes: 'Upgraded to Windows PC Software v3.7.0: Local Hardware Bridge (127.0.0.1:41999) for automatic USB/LAN printer discovery, System Tray + Start Menu launcher, Persistent Cloud Config, and 1-Click OTA Version Auto-Updater.',
+    releaseNotes:
+      'Upgraded to v3.8.0: Seamless Background OTA Auto-Updater (zero manual reinstall), Public Shop QR Portal URLs, 4-Corner Perspective Card Auto-Crop, & Universal Windows Printer Spooler.',
     downloadUrl: '/downloads/PrintAgent-Setup.exe',
     standaloneUrl: '/downloads/PrintAgent.exe',
   },
@@ -372,8 +373,9 @@ export class SaasService {
         branding: { ...base.branding, ...(saved.branding || {}) },
         globalRates: { ...base.globalRates, ...(saved.globalRates || {}) },
         releases:
-          saved.releases?.currentVersion === 'v3.6.0' &&
-          saved.releases?.downloadUrl === '/downloads/PrintAgent-v3.6-Setup.exe'
+          !saved.releases ||
+          saved.releases?.currentVersion === 'v3.6.0' ||
+          saved.releases?.currentVersion === 'v3.7.0'
             ? base.releases
             : { ...base.releases, ...(saved.releases || {}) },
       };

@@ -1220,7 +1220,7 @@ export class SaasController {
       const cms = await SaasController.loadSyncedCms();
       const prev = cms.releases || {};
       const incoming = req.body || {};
-      const rawCurrent = String(incoming.currentVersion ?? prev.currentVersion ?? 'v3.7.0').trim();
+      const rawCurrent = String(incoming.currentVersion ?? prev.currentVersion ?? 'v3.8.0').trim();
       const normalizedCurrent = /^v/i.test(rawCurrent) ? `v${rawCurrent.slice(1)}` : `v${rawCurrent}`;
       const rawMin = String(incoming.minSupportedVersion ?? prev.minSupportedVersion ?? 'v3.0.0').trim();
       const normalizedMin = /^v/i.test(rawMin) ? `v${rawMin.slice(1)}` : `v${rawMin}`;

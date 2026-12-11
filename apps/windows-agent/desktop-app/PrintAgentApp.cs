@@ -23,8 +23,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Native Windows PC Software wrapping PrintHub Pro Agent UI with Hardware Spooler & OTA Auto-Updater")]
 [assembly: AssemblyCompany("PrintHub Pro")]
 [assembly: AssemblyProduct("PrintHub Pro Desktop")]
-[assembly: AssemblyVersion("3.7.0.0")]
-[assembly: AssemblyFileVersion("3.7.0.0")]
+[assembly: AssemblyVersion("3.8.0.0")]
+[assembly: AssemblyFileVersion("3.8.0.0")]
 
 namespace AutoPrintAgent
 {
@@ -56,7 +56,7 @@ namespace AutoPrintAgent
 
     public static class AppStorage
     {
-        public const string APP_VERSION = "v3.7.0";
+        public const string APP_VERSION = "v3.8.0";
         public const string CHANNEL = "STABLE";
         public const int BRIDGE_PORT = 41999;
         public const string DEFAULT_API_URL = "https://printhub.growwia.com";
@@ -529,6 +529,8 @@ namespace AutoPrintAgent
         private Thread bridgeThread;
         private bool isRunning = true;
         private bool allowFullExit = false;
+        private bool isInTrayMode = false;
+        private bool autoUpdateTriggered = false;
         private int activePort = AppStorage.BRIDGE_PORT;
 
         public DesktopWebViewForm(bool startMinimized, bool justUpdated)
@@ -563,6 +565,7 @@ namespace AutoPrintAgent
             SetupTrayIcon();
             StartLocalWebAndHardwareServer();
             InitWebViewHost();
+            StartBackgroundAutoUpdater();
 
             if (justUpdated)
             {
@@ -572,6 +575,67 @@ namespace AutoPrintAgent
             {
                 HideToTray();
             }
+        }
+
+        private void StartBackgroundAutoUpdater()
+        {
+            if (!cfg.autoCheckUpdates) return;
+            Thread updThread = new Thread(delegate()
+            {
+                try
+                {
+                    // Initial silent check shortly after launch, then every 30 minutes
+                    Thread.Sleep(10000);
+                    while (isRunning && !autoUpdateTriggered)
+                    {
+                        try
+                        {
+                            UpdateInfoDto u = AppStorage.CheckCloudUpdate(cfg);
+                            if (u != null && u.success && (u.hasUpdate || u.isBelowMinimum))
+                            {
+                                string dlTarget = !string.IsNullOrEmpty(u.standaloneUrl) ? u.standaloneUrl : u.downloadUrl;
+                                if (!string.IsNullOrEmpty(dlTarget))
+                                {
+                                    autoUpdateTriggered = true;
+                                    try
+                                    {
+                                        if (trayIcon != null)
+                                        {
+                                            trayIcon.ShowBalloonTip(
+                                                3000,
+                                                "Updating PrintHub Pro...",
+                                                "Downloading & installing " + u.currentVersion + " automatically in background.",
+                                                ToolTipIcon.Info
+                                            );
+                                        }
+                                    }
+                                    catch { }
+
+                                    string err;
+                                    if (PerformSelfUpdate(dlTarget, out err))
+                                    {
+                                        try { Thread.Sleep(500); this.BeginInvoke(new MethodInvoker(FullShutdown)); } catch { }
+                                        break;
+                                    }
+                                    else
+                                    {
+                                        autoUpdateTriggered = false;
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+
+                        for (int s = 0; s < 1800 && isRunning; s++)
+                        {
+                            Thread.Sleep(1000);
+                        }
+                    }
+                }
+                catch { }
+            });
+            updThread.IsBackground = true;
+            updThread.Start();
         }
 
         protected override void WndProc(ref Message m)
@@ -742,6 +806,7 @@ namespace AutoPrintAgent
 
         private void HideToTray()
         {
+            isInTrayMode = true;
             this.Hide();
             this.ShowInTaskbar = false;
             if (trayIcon != null)
@@ -752,6 +817,7 @@ namespace AutoPrintAgent
 
         private void ShowFromTray()
         {
+            isInTrayMode = false;
             this.Show();
             this.ShowInTaskbar = true;
             if (this.WindowState == FormWindowState.Minimized) this.WindowState = FormWindowState.Normal;
@@ -873,8 +939,9 @@ namespace AutoPrintAgent
                     string prompt = "New PrintHub Pro Desktop update available!\n\nInstalled: " + AppStorage.APP_VERSION + "\nLatest: " + u.currentVersion + "\n\n" + u.releaseNotes + "\n\nInstall update automatically now?";
                     if (MessageBox.Show(prompt, "OTA Software Update", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
                     {
+                        string dlTarget = !string.IsNullOrEmpty(u.standaloneUrl) ? u.standaloneUrl : u.downloadUrl;
                         string err;
-                        if (PerformSelfUpdate(u.downloadUrl, out err)) FullShutdown();
+                        if (PerformSelfUpdate(dlTarget, out err)) FullShutdown();
                         else MessageBox.Show("Update failed: " + err, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }
                 }));
@@ -1055,7 +1122,8 @@ namespace AutoPrintAgent
                         Dictionary<string, object> d = string.IsNullOrEmpty(bodyText) ? new Dictionary<string, object>() : js.Deserialize<Dictionary<string, object>>(bodyText);
                         string customDl = d != null && d.ContainsKey("downloadUrl") && d["downloadUrl"] != null ? d["downloadUrl"].ToString() : "";
                         UpdateInfoDto u = AppStorage.CheckCloudUpdate(cfg);
-                        string dl = !string.IsNullOrEmpty(customDl) ? customDl : u.downloadUrl;
+                        string defaultInPlace = !string.IsNullOrEmpty(u.standaloneUrl) ? u.standaloneUrl : u.downloadUrl;
+                        string dl = !string.IsNullOrEmpty(customDl) ? customDl : defaultInPlace;
                         string err;
                         bool started = PerformSelfUpdate(dl, out err);
                         if (started)
@@ -1733,6 +1801,9 @@ namespace AutoPrintAgent
                     if (fs.ReadByte() != 0x4D || fs.ReadByte() != 0x5A) { errorMsg = "Not a valid Windows EXE."; return false; }
                 }
 
+                string curExe = Application.ExecutablePath;
+                string installedExe = Path.Combine(AppStorage.GetAppDir(), "PrintHubAgent.exe");
+                string relaunchArgs = isInTrayMode ? "--tray --updated" : "--updated";
                 string batPath = Path.Combine(Path.GetTempPath(), "PrintHubPro-ota.bat");
                 StringBuilder bat = new StringBuilder();
                 bat.AppendLine("@echo off");
@@ -1744,9 +1815,18 @@ namespace AutoPrintAgent
                 }
                 else
                 {
-                    bat.AppendLine("copy /y \"" + tempExe + "\" \"" + Application.ExecutablePath + "\" >nul 2>&1");
+                    bat.AppendLine("for /L %%i in (1,1,15) do (");
+                    bat.AppendLine("  copy /y \"" + tempExe + "\" \"" + curExe + "\" >nul 2>&1");
+                    bat.AppendLine("  if not errorlevel 1 goto copy_ok");
+                    bat.AppendLine("  timeout /t 1 /nobreak >nul");
+                    bat.AppendLine(")");
+                    bat.AppendLine(":copy_ok");
+                    if (!string.Equals(curExe, installedExe, StringComparison.OrdinalIgnoreCase) && File.Exists(installedExe))
+                    {
+                        bat.AppendLine("copy /y \"" + tempExe + "\" \"" + installedExe + "\" >nul 2>&1");
+                    }
                     bat.AppendLine("del /q \"" + tempExe + "\" >nul 2>&1");
-                    bat.AppendLine("start \"\" \"" + Application.ExecutablePath + "\" --updated");
+                    bat.AppendLine("start \"\" \"" + curExe + "\" " + relaunchArgs);
                 }
                 bat.AppendLine("del \"%~f0\"");
                 File.WriteAllText(batPath, bat.ToString(), Encoding.ASCII);

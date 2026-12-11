@@ -1,4 +1,4 @@
-   import { PDFDocument, degrees, rgb, StandardFonts } from 'pdf-lib';
+import { PDFDocument, degrees, rgb, StandardFonts } from 'pdf-lib';
 import sharp, { OutputInfo } from 'sharp';
 
 export interface ResumeData {

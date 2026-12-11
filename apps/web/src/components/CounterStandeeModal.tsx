@@ -1,6 +1,25 @@
 import React from 'react';
 import { QrCode, Printer, X, Download, ShieldCheck, Sparkles, CheckCircle2 } from 'lucide-react';
 
+export function resolvePublicWebOrigin(overrideUrl?: string): string {
+  const candidates = [
+    overrideUrl,
+    typeof localStorage !== 'undefined' ? localStorage.getItem('agent_public_web_url') : '',
+    typeof window !== 'undefined' ? window.location.origin : '',
+  ];
+  for (const raw of candidates) {
+    const trimmed = (raw || '').trim().replace(/\/+$/, '');
+    if (
+      trimmed &&
+      /^https?:\/\//i.test(trimmed) &&
+      !/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?$/i.test(trimmed)
+    ) {
+      return trimmed;
+    }
+  }
+  return 'https://printhub.growwia.com';
+}
+
 interface CounterStandeeModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -8,6 +27,7 @@ interface CounterStandeeModalProps {
   shopCode: string;
   upiId: string;
   lang: 'en' | 'hi';
+  publicPortalBaseUrl?: string;
 }
 
 export const CounterStandeeModal: React.FC<CounterStandeeModalProps> = ({
@@ -17,10 +37,11 @@ export const CounterStandeeModal: React.FC<CounterStandeeModalProps> = ({
   shopCode,
   upiId,
   lang,
+  publicPortalBaseUrl,
 }) => {
   if (!isOpen) return null;
 
-  const qrPortalUrl = `${window.location.origin}/?portal=customer&shop=${encodeURIComponent(shopCode)}`;
+  const qrPortalUrl = `${resolvePublicWebOrigin(publicPortalBaseUrl)}/?portal=customer&shop=${encodeURIComponent(shopCode)}`;
   const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=${encodeURIComponent(
     qrPortalUrl
   )}`;
@@ -97,6 +118,10 @@ export const CounterStandeeModal: React.FC<CounterStandeeModalProps> = ({
                 Scan with Any UPI / Camera App
               </span>
             </div>
+          </div>
+
+          <div className="text-[11px] font-mono text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-xl px-3 py-1.5 break-all max-w-md mx-auto">
+            {qrPortalUrl}
           </div>
 
           {/* 3 Steps Instructions */}

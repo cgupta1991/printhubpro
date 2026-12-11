@@ -1284,14 +1284,14 @@ export class AgentController {
         (req.query.currentVersion as string) ||
         (req.query.version as string) ||
         (req.headers['x-agent-version'] as string) ||
-        'v3.7.0'
+        'v3.8.0'
       ).trim();
       const installedVersion = /^v/i.test(rawInstalled) ? `v${rawInstalled.slice(1)}` : `v${rawInstalled}`;
       const shopCode = String((req.query.shopCode as string) || '').trim();
 
       const cms = await SaasService.getPlatformPricingCms();
       const rel = cms?.releases || {};
-      const currentVersion = String(rel.currentVersion || 'v3.7.0');
+      const currentVersion = String(rel.currentVersion || 'v3.8.0');
       const minSupportedVersion = String(rel.minSupportedVersion || 'v3.0.0');
 
       const hasUpdate = compareSemver(currentVersion, installedVersion) > 0;
@@ -1306,7 +1306,7 @@ export class AgentController {
           currentVersion,
           minSupportedVersion,
           channel: String(rel.channel || 'STABLE'),
-          releaseDate: String(rel.releaseDate || '2026-12-10'),
+          releaseDate: String(rel.releaseDate || '2026-12-11'),
           releaseNotes: String(rel.releaseNotes || ''),
           downloadUrl: String(rel.downloadUrl || '/downloads/PrintAgent-Setup.exe'),
           standaloneUrl: String(rel.standaloneUrl || '/downloads/PrintAgent.exe'),

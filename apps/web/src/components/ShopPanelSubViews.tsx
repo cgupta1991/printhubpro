@@ -25,7 +25,7 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
-import { CounterStandeeModal } from './CounterStandeeModal';
+import { CounterStandeeModal, resolvePublicWebOrigin } from './CounterStandeeModal';
 import { PlanCapabilities, resolvePlanCapabilities } from '../utils/planCapabilities';
 
 interface SubViewProps {
@@ -1482,7 +1482,7 @@ export const QrAndDownloadsView: React.FC<SubViewProps> = ({
 // 7. Refer and Earn View
 export const ReferAndEarnView: React.FC<SubViewProps> = ({ shopCode = 'CHAN-12', lang = 'en' }) => {
   const [copied, setCopied] = useState(false);
-  const refLink = `${window.location.origin}/partner?ref=${shopCode}`;
+  const refLink = `${resolvePublicWebOrigin()}/partner?ref=${shopCode}`;
 
   const handleCopy = () => {
     navigator.clipboard?.writeText(refLink);

@@ -17,14 +17,14 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Official Windows Installer Wizard for PrintHub Pro Desktop Software")]
 [assembly: AssemblyCompany("PrintHub Pro")]
 [assembly: AssemblyProduct("PrintHub Pro Setup")]
-[assembly: AssemblyVersion("3.7.0.0")]
-[assembly: AssemblyFileVersion("3.7.0.0")]
+[assembly: AssemblyVersion("3.8.0.0")]
+[assembly: AssemblyFileVersion("3.8.0.0")]
 
 namespace PrintHubSetup
 {
     public class SetupWizardForm : Form
     {
-        public const string SETUP_VERSION = "v3.7.0";
+        public const string SETUP_VERSION = "v3.8.0";
         public const string DEFAULT_API_URL = "https://printhub.growwia.com";
         public const string DEFAULT_WEB_URL = "https://printhub.growwia.com";
         public const string REG_UNINSTALL = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\PrintHubPro";
@@ -58,7 +58,36 @@ namespace PrintHubSetup
         public SetupWizardForm()
         {
             BuildUi();
+            PreloadExistingConfig();
             ShowStep(1);
+        }
+
+        private void PreloadExistingConfig()
+        {
+            try
+            {
+                string cfgPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PrintHubPro", "config.json");
+                if (File.Exists(cfgPath))
+                {
+                    Dictionary<string, object> existing = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(cfgPath, Encoding.UTF8));
+                    if (existing != null && existing.ContainsKey("shopCode") && existing["shopCode"] != null)
+                    {
+                        string sc = existing["shopCode"].ToString().Trim().ToUpperInvariant();
+                        if (!string.IsNullOrEmpty(sc)) txtShopCode.Text = sc;
+                    }
+                }
+                RegistryKey rkUn = Registry.CurrentUser.OpenSubKey(REG_UNINSTALL, false);
+                if (rkUn != null)
+                {
+                    object loc = rkUn.GetValue("InstallLocation");
+                    if (loc != null && !string.IsNullOrEmpty(loc.ToString().Trim()))
+                    {
+                        txtInstallDir.Text = loc.ToString().Trim();
+                    }
+                    rkUn.Close();
+                }
+            }
+            catch { }
         }
 
         private void BuildUi()
@@ -293,7 +322,7 @@ namespace PrintHubSetup
 
     static class Program
     {
-        public const string AGENT_VERSION = "v3.7.0";
+        public const string AGENT_VERSION = "v3.8.0";
         public const string CHANNEL = "STABLE";
 
         [DllImport("kernel32.dll")]
@@ -385,7 +414,7 @@ namespace PrintHubSetup
             Action<int, string> reportProgress)
         {
             if (reportProgress != null) reportProgress(20, "Closing running PrintHub processes...");
-            foreach (string procName in new[] { "PrintHubAgent", "PrintAgent", "PrintAgent-v3.6-Setup" })
+            foreach (string procName in new[] { "PrintHubAgent", "PrintAgent", "PrintAgent-v3.6-Setup", "PrintAgent-Setup" })
             {
                 try
                 {
@@ -393,12 +422,31 @@ namespace PrintHubSetup
                     {
                         if (p.Id != Process.GetCurrentProcess().Id)
                         {
-                            try { p.Kill(); p.WaitForExit(2000); } catch { }
+                            try { p.Kill(); p.WaitForExit(3000); } catch { }
                         }
                     }
                 }
                 catch { }
             }
+            // Terminate any child WebView2 host processes locking files inside installDir\runtime
+            try
+            {
+                string fullInstallDir = Path.GetFullPath(installDir);
+                foreach (Process p in Process.GetProcessesByName("msedgewebview2"))
+                {
+                    try
+                    {
+                        string mod = p.MainModule != null ? p.MainModule.FileName : "";
+                        if (!string.IsNullOrEmpty(mod) && mod.IndexOf(fullInstallDir, StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            p.Kill();
+                            p.WaitForExit(2000);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
             try
             {
                 RegistryKey rkOld = Registry.CurrentUser.OpenSubKey(SetupWizardForm.REG_RUN, true);
@@ -406,23 +454,60 @@ namespace PrintHubSetup
             }
             catch { }
 
-            Thread.Sleep(250);
+            Thread.Sleep(350);
             if (!Directory.Exists(installDir)) Directory.CreateDirectory(installDir);
+
+            // Clean up older extracted runtime directories so disk stays tidy on upgrades
+            try
+            {
+                string rtRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PrintHubPro", "runtime");
+                if (Directory.Exists(rtRoot))
+                {
+                    foreach (string sub in Directory.GetDirectories(rtRoot))
+                    {
+                        string leaf = Path.GetFileName(sub);
+                        if (!string.Equals(leaf, AGENT_VERSION, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { Directory.Delete(sub, true); } catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
 
             if (reportProgress != null) reportProgress(45, "Extracting PrintHubAgent.exe desktop application...");
             string targetExe = Path.Combine(installDir, "PrintHubAgent.exe");
             Assembly asm = Assembly.GetExecutingAssembly();
+            byte[] payloadBytes;
             using (Stream resStream = asm.GetManifestResourceStream("PrintHubAgent.exe"))
             {
                 if (resStream == null)
                 {
                     throw new Exception("Embedded PrintHubAgent.exe payload missing in installer.");
                 }
-                using (FileStream fs = File.Create(targetExe))
+                using (MemoryStream ms = new MemoryStream())
                 {
-                    resStream.CopyTo(fs);
+                    resStream.CopyTo(ms);
+                    payloadBytes = ms.ToArray();
                 }
             }
+            Exception lastEx = null;
+            bool wroteExe = false;
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    File.WriteAllBytes(targetExe, payloadBytes);
+                    wroteExe = true;
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    lastEx = ex;
+                    Thread.Sleep(500);
+                }
+            }
+            if (!wroteExe && lastEx != null) throw lastEx;
 
             // Copy Setup EXE itself as Uninstall.exe inside install folder
             string uninstExe = Path.Combine(installDir, "Uninstall.exe");
@@ -457,8 +542,14 @@ namespace PrintHubSetup
             {
                 cfgMap["shopCode"] = "";
             }
-            cfgMap["apiUrl"] = string.IsNullOrEmpty(apiUrl) ? SetupWizardForm.DEFAULT_API_URL : apiUrl.Trim().TrimEnd('/');
-            cfgMap["webUrl"] = string.IsNullOrEmpty(webUrl) ? SetupWizardForm.DEFAULT_WEB_URL : webUrl.Trim().TrimEnd('/');
+            if (!cfgMap.ContainsKey("apiUrl") || cfgMap["apiUrl"] == null || string.IsNullOrEmpty(cfgMap["apiUrl"].ToString()))
+            {
+                cfgMap["apiUrl"] = string.IsNullOrEmpty(apiUrl) ? SetupWizardForm.DEFAULT_API_URL : apiUrl.Trim().TrimEnd('/');
+            }
+            if (!cfgMap.ContainsKey("webUrl") || cfgMap["webUrl"] == null || string.IsNullOrEmpty(cfgMap["webUrl"].ToString()))
+            {
+                cfgMap["webUrl"] = string.IsNullOrEmpty(webUrl) ? SetupWizardForm.DEFAULT_WEB_URL : webUrl.Trim().TrimEnd('/');
+            }
             if (!cfgMap.ContainsKey("autoPrintEnabled")) cfgMap["autoPrintEnabled"] = true;
             if (!cfgMap.ContainsKey("paidApproval")) cfgMap["paidApproval"] = true;
             if (!cfgMap.ContainsKey("soundBoxEnabled")) cfgMap["soundBoxEnabled"] = true;

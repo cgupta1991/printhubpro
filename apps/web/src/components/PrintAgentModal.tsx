@@ -21,6 +21,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { UpgradePlanModal } from './UpgradePlanModal';
+import { resolvePublicWebOrigin } from './CounterStandeeModal';
 import { PlanCapabilities, resolvePlanCapabilities } from '../utils/planCapabilities';
 
 interface PrintAgentModalProps {
@@ -980,7 +981,7 @@ pause
                     <div className="w-20 h-20 bg-white border border-slate-200 rounded-xl p-1 flex items-center justify-center shrink-0 shadow-sm">
                       <img
                         src={`https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(
-                          `${window.location.origin}/?portal=customer&shop=${shopCode}`
+                          `${resolvePublicWebOrigin()}/?portal=customer&shop=${shopCode}`
                         )}`}
                         alt="Shop QR"
                         className="w-full h-full object-contain rounded"
@@ -991,8 +992,8 @@ pause
                       <p className="text-[11px] text-slate-500">
                         Customers scan it to send files directly to your queue.
                       </p>
-                      <span className="text-[10px] font-mono text-indigo-600 block">
-                        Direct Link: ?portal=customer&shop={shopCode}
+                      <span className="text-[10px] font-mono text-indigo-600 block break-all">
+                        {`${resolvePublicWebOrigin()}/?portal=customer&shop=${shopCode}`}
                       </span>
                     </div>
                   </div>
