@@ -188,11 +188,11 @@ export function computePassportGridSpec(
 }
 
 function isPortraitSkinPixel(r: number, g: number, b: number): boolean {
-  if (r <= 70 || g <= 35 || b <= 15 || r <= g || r <= b) return false;
-  if (Math.max(r, g, b) - Math.min(r, g, b) <= 12) return false;
+  if (r <= 75 || g <= 35 || b <= 15 || r - g < 15 || r <= b) return false;
+  if (Math.max(r, g, b) - Math.min(r, g, b) <= 14) return false;
   const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
   const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-  return cb >= 76 && cb <= 128 && cr >= 132 && cr <= 174;
+  return cb >= 76 && cb <= 126 && cr >= 138 && cr <= 174;
 }
 
 /**
@@ -423,22 +423,22 @@ export function replacePortraitBackgroundRgba(
     const g = rgba[p + 1];
     const b = rgba[p + 2];
 
-    if (isPortraitSkinPixel(r, g, b) && x > w * 0.22 && x < w * 0.78 && y > h * 0.08 && y < h * 0.78) {
-      return false;
-    }
-
-    // Protect inner skull/hair/glasses core so silver/grey hair or white glasses never bleach when replacing light walls
-    const dxSkull = (x - w * 0.5) / (w * 0.14);
-    const dySkull = (y - h * 0.33) / (h * 0.19);
-    if (dxSkull * dxSkull + dySkull * dySkull < 0.85) {
-      return false;
-    }
-
     const qr = Math.min(Q - 1, Math.floor((r * Q) / 256));
     const qg = Math.min(Q - 1, Math.floor((g * Q) / 256));
     const qb = Math.min(Q - 1, Math.floor((b * Q) / 256));
     const bgScore = smoothHist[(qr * Q + qg) * Q + qb];
     const torsoScore = torsoSamples > 0 ? torsoHist[(qr * Q + qg) * Q + qb] / torsoSamples : 0;
+
+    // Protect inner face skin + glasses/hair core ONLY if it does NOT strongly belong to outer background palette
+    const dxSkull = (x - w * 0.5) / (w * 0.13);
+    const dySkull = (y - h * 0.33) / (h * 0.18);
+    if (dxSkull * dxSkull + dySkull * dySkull < 0.85 && bgScore < 0.025) {
+      return false;
+    }
+
+    if (isPortraitSkinPixel(r, g, b) && x > w * 0.25 && x < w * 0.75 && y > h * 0.12 && y < h * 0.76 && bgScore < 0.025) {
+      return false;
+    }
 
     if (y > h * 0.65 && Math.abs(x - w * 0.5) < w * 0.28 && torsoScore >= 0.015) {
       return false;
