@@ -388,6 +388,13 @@ export function replacePortraitBackgroundRgba(
       return false;
     }
 
+    // Protect inner skull/hair/glasses core so silver/grey hair or white glasses never bleach when replacing light walls
+    const dxSkull = (x - w * 0.5) / (w * 0.14);
+    const dySkull = (y - h * 0.33) / (h * 0.19);
+    if (dxSkull * dxSkull + dySkull * dySkull < 0.85) {
+      return false;
+    }
+
     const qr = Math.min(Q - 1, Math.floor((r * Q) / 256));
     const qg = Math.min(Q - 1, Math.floor((g * Q) / 256));
     const qb = Math.min(Q - 1, Math.floor((b * Q) / 256));

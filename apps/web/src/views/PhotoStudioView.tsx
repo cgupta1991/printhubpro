@@ -161,30 +161,28 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
       };
     }
 
-    // Evaluate both Portrait and Landscape visual preview orientation so every tile stays UPRIGHT in exact mm proportions!
+    // Evaluate both Portrait and Landscape visual preview orientation (keeping printable margins on A4)
+    const marginMm = is4x6 ? 0 : 4;
     const evalOri = (wMm: number, hMm: number, ori: 'portrait' | 'landscape') => {
-      const cols = Math.max(1, Math.floor((wMm + 0.5) / activePreset.widthMm));
-      const rows = Math.max(1, Math.floor((hMm + 0.5) / activePreset.heightMm));
+      const cols = Math.max(1, Math.floor((wMm - marginMm * 2 + 0.5) / activePreset.widthMm));
+      const rows = Math.max(1, Math.floor((hMm - marginMm * 2 + 0.5) / activePreset.heightMm));
       return { wMm, hMm, cols, rows, cap: cols * rows, ori };
     };
 
     const port = evalOri(baseW, baseH, 'portrait');
     const land = evalOri(baseH, baseW, 'landscape');
 
-    // On 4x6 sheet for 35x45mm (8 photos) or PAN (25x35mm), Landscape 6x4 displays 4x2 upright tiles cleanly!
     const pickLand =
       sheetTemplate === 'SHEET_4X6_8_PHOTOS' && activePreset.widthMm < activePreset.heightMm
         ? land.cap >= port.cap
         : land.cap > port.cap;
     const chosen = pickLand ? land : port;
 
-    // Respect template ceiling cleanly (8, 16, or 32) without ever shrinking photo size
     const templateCeiling =
       sheetTemplate === 'SHEET_4X6_8_PHOTOS' ? 8 : sheetTemplate === 'SHEET_A4_16_PHOTOS' ? 16 : 32;
     const maxCap = Math.min(templateCeiling, chosen.cap);
     const activeCount = Math.max(1, Math.min(photoCopies, maxCap));
 
-    // Tight grid columns & rows matching desired photo count
     const usedCols =
       sheetTemplate === 'SHEET_A4_16_PHOTOS' && chosen.cols >= 4 && activeCount <= 16
         ? 4
@@ -528,6 +526,37 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
               <option value="SHEET_A4_16_PHOTOS">A4 Photo Paper — 16 Photos (4×4 Grid)</option>
               <option value="SHEET_A4_32_PHOTOS">A4 Photo Paper — 32 Stamp Photos (4×8 Grid)</option>
             </select>
+
+            {sheetLayout.maxCap > 1 && (
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-slate-600">
+                  {lang === 'hi' ? 'फोटो संख्या:' : 'Copies:'}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {Array.from(
+                    new Set(
+                      [2, 4, 6, 8, 12, 16, 24, sheetLayout.maxCap].filter((c) => c <= sheetLayout.maxCap)
+                    )
+                  )
+                    .sort((a, b) => a - b)
+                    .slice(-4)
+                    .map((cnt) => (
+                      <button
+                        key={cnt}
+                        type="button"
+                        onClick={() => setPhotoCopies(cnt)}
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-bold border transition ${
+                          sheetLayout.count === cnt
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        {cnt}x
+                      </button>
+                    ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Interactive Single Photo Framing Preview + ICAO Headroom Guide */}
