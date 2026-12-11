@@ -451,6 +451,59 @@ describe('Phase 3 — Document Studio & Cyber Cafe Toolkit', () => {
     expect(cropRes.height).toBe(800);
   });
 
+  it('18b. Universal Auto-Crop should extract steeply tilted (+32 deg & -38 deg) cards from striped mats and floral bedsheets', async () => {
+    const cardInner = `<rect x="0" y="0" width="420" height="260" rx="12" fill="#FFFFFF" stroke="#94A3B8" stroke-width="2"/><rect x="20" y="20" width="380" height="28" fill="#F97316"/><rect x="25" y="70" width="90" height="110" fill="#334155"/><rect x="135" y="80" width="240" height="20" fill="#0F172A"/>`;
+    const buf32 = await sharp(
+      Buffer.from(
+        `<svg width="1000" height="800" xmlns="http://www.w3.org/2000/svg"><rect width="1000" height="800" fill="#D97706"/>${Array.from({ length: 40 }).map((_, i) => `<rect x="${i * 25}" y="0" width="12" height="800" fill="${i % 2 === 0 ? '#DC2626' : '#1D4ED8'}"/>`).join('')}<circle cx="90" cy="110" r="45" fill="#0F172A"/><g transform="translate(290 270) rotate(32 210 130)">${cardInner}</g></svg>`
+      )
+    )
+      .jpeg({ quality: 92 })
+      .toBuffer();
+    const res32 = await DocumentStudioService.autoCropImageBuffer(buf32);
+    expect(res32.cropped).toBe(true);
+    expect(res32.removedAreaPercent).toBeGreaterThanOrEqual(80);
+    expect(Math.abs(res32.detectedSkewDeg + 32)).toBeLessThanOrEqual(2);
+
+    const bufNeg38 = await sharp(
+      Buffer.from(
+        `<svg width="1000" height="800" xmlns="http://www.w3.org/2000/svg"><rect width="1000" height="800" fill="#2E1065"/>${Array.from({ length: 60 }).map((_, i) => `<circle cx="${(i * 157) % 1000}" cy="${(i * 223) % 800}" r="18" fill="${i % 2 === 0 ? '#F43F5E' : '#FACC15'}" fill-opacity="0.65"/>`).join('')}<g transform="translate(290 270) rotate(-38 210 130)">${cardInner}</g></svg>`
+      )
+    )
+      .jpeg({ quality: 92 })
+      .toBuffer();
+    const resNeg38 = await DocumentStudioService.autoCropImageBuffer(bufNeg38);
+    expect(resNeg38.cropped).toBe(true);
+    expect(resNeg38.removedAreaPercent).toBeGreaterThanOrEqual(80);
+    expect(Math.abs(resNeg38.detectedSkewDeg - 38)).toBeLessThanOrEqual(2);
+  });
+
+  it('18c. Universal Auto-Crop should detach a gripping finger + heavy shadow and detect cream-on-cream low-contrast cards & perspective keystones', async () => {
+    const cardInner = `<rect x="0" y="0" width="420" height="260" rx="12" fill="#FFFFFF" stroke="#94A3B8" stroke-width="2"/><rect x="20" y="20" width="380" height="28" fill="#F97316"/><rect x="25" y="70" width="90" height="110" fill="#334155"/><rect x="135" y="80" width="240" height="20" fill="#0F172A"/>`;
+    const fingerBuf = await sharp(
+      Buffer.from(
+        `<svg width="1000" height="800" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="sh" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#9A7B56"/><stop offset="100%" stop-color="#2D1D10"/></linearGradient></defs><rect width="1000" height="800" fill="url(#sh)"/><g transform="translate(280 260) rotate(-12 210 130)">${cardInner}</g><rect x="0" y="340" width="320" height="45" rx="22" fill="#C68642"/></svg>`
+      )
+    )
+      .jpeg({ quality: 92 })
+      .toBuffer();
+    const fingerRes = await DocumentStudioService.autoCropImageBuffer(fingerBuf);
+    expect(fingerRes.cropped).toBe(true);
+    expect(fingerRes.removedAreaPercent).toBeGreaterThanOrEqual(80);
+    expect(Math.abs(fingerRes.detectedSkewDeg - 12)).toBeLessThanOrEqual(2);
+
+    const marbleBuf = await sharp(
+      Buffer.from(
+        `<svg width="1000" height="800" xmlns="http://www.w3.org/2000/svg"><rect width="1000" height="800" fill="#E6E1D8"/><rect x="275" y="245" width="440" height="280" rx="10" fill="#CFC8BC"/><g transform="translate(270 240)"><rect width="440" height="280" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="2"/><rect x="20" y="20" width="400" height="28" fill="#16A34A"/><rect x="25" y="75" width="90" height="110" fill="#334155"/></g></svg>`
+      )
+    )
+      .jpeg({ quality: 92 })
+      .toBuffer();
+    const marbleRes = await DocumentStudioService.autoCropImageBuffer(marbleBuf);
+    expect(marbleRes.cropped).toBe(true);
+    expect(marbleRes.removedAreaPercent).toBeGreaterThanOrEqual(75);
+  });
+
   it('19. DocumentStudioService should expose exact physical point sizes including PHOTO_5X7 (360x504 pt)', () => {
     expect(DocumentStudioService.getPaperSizePoints('PHOTO_4X6')).toEqual([288, 432]);
     expect(DocumentStudioService.getPaperSizePoints('PHOTO_5X7')).toEqual([360, 504]);
