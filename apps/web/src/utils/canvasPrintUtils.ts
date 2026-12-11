@@ -188,14 +188,17 @@ export function computePassportGridSpec(
 }
 
 function isPortraitSkinPixel(r: number, g: number, b: number): boolean {
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  return r > 80 && g > 35 && b > 18 && max - min > 14 && r > g && r > b && Math.abs(r - g) > 10;
+  if (r <= 70 || g <= 35 || b <= 15 || r <= g || r <= b) return false;
+  if (Math.max(r, g, b) - Math.min(r, g, b) <= 12) return false;
+  const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+  const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+  return cb >= 76 && cb <= 128 && cr >= 132 && cr <= 174;
 }
 
 /**
  * Computes an automatic head-and-shoulders passport crop rectangle matching `targetRatio`,
- * ensuring clean top headroom above the person's hair/forehead (never slicing off the forehead).
+ * ensuring clean top headroom above the person's hair/forehead (never slicing off the forehead)
+ * while strictly locking aspect ratio even when zoomed out (< 1.0).
  */
 export function computeSmartPortraitCropRect(
   rgba: Uint8Array | Uint8ClampedArray,
@@ -205,7 +208,7 @@ export function computeSmartPortraitCropRect(
   zoom: number = 1,
   panX: number = 0,
   panY: number = 0
-): { sx: number; sy: number; sw: number; sh: number; faceDetected: boolean } {
+): { sx: number; sy: number; sw: number; sh: number; dstScale: number; faceDetected: boolean } {
   const srcRatio = srcW / Math.max(1, srcH);
   const safeZoom = Math.min(2.5, Math.max(0.85, zoom));
 
@@ -219,57 +222,93 @@ export function computeSmartPortraitCropRect(
     baseSh = baseSw / targetRatio;
   }
 
-  const xMin = Math.floor(srcW * 0.15);
-  const xMax = Math.ceil(srcW * 0.85);
-  const yMaxFace = Math.ceil(srcH * 0.78);
-  let faceMinY = srcH;
-  let faceMaxY = 0;
-  let faceMinX = srcW;
-  let faceMaxX = 0;
-  let faceSumX = 0;
-  let faceCount = 0;
+  // Row-histogram YCbCr skin cluster detection (resists stray leaf/background outliers)
+  const bins = 32;
+  const rowCounts = new Int32Array(bins);
+  const rowSumX = new Float64Array(bins);
+  const rowMinX = new Int32Array(bins).fill(srcW);
+  const rowMaxX = new Int32Array(bins).fill(0);
 
+  const xMin = Math.floor(srcW * 0.18);
+  const xMax = Math.ceil(srcW * 0.82);
+  const yMaxFace = Math.ceil(srcH * 0.72);
   const step = Math.max(1, Math.floor(Math.max(srcW, srcH) / 240));
+
   for (let y = 0; y < yMaxFace; y += step) {
+    const bin = Math.min(bins - 1, Math.floor((y / srcH) * bins));
     for (let x = xMin; x < xMax; x += step) {
       const p = (y * srcW + x) * 4;
       if (rgba[p + 3] < 30) continue;
       if (isPortraitSkinPixel(rgba[p], rgba[p + 1], rgba[p + 2])) {
-        if (y < faceMinY) faceMinY = y;
-        if (y > faceMaxY) faceMaxY = y;
-        if (x < faceMinX) faceMinX = x;
-        if (x > faceMaxX) faceMaxX = x;
-        faceSumX += x;
-        faceCount++;
+        rowCounts[bin]++;
+        rowSumX[bin] += x;
+        if (x < rowMinX[bin]) rowMinX[bin] = x;
+        if (x > rowMaxX[bin]) rowMaxX[bin] = x;
       }
+    }
+  }
+
+  let peakBin = -1;
+  let peakVal = 0;
+  for (let b = 0; b < Math.floor(bins * 0.72); b++) {
+    if (rowCounts[b] > peakVal) {
+      peakVal = rowCounts[b];
+      peakBin = b;
     }
   }
 
   let autoZoom = 1.0;
   let faceDetected = false;
-  if (faceCount >= 20 && faceMaxY > faceMinY) {
-    faceDetected = true;
-    const rawSpanY = faceMaxY - faceMinY;
-    const estFaceW = Math.max(srcW * 0.10, (faceMaxX - faceMinX) * 0.85);
-    const effFaceH = Math.min(rawSpanY, Math.max(srcH * 0.16, estFaceW * 1.45));
-    const headFullH = effFaceH * 1.28;
-    const desiredSh = headFullH / 0.56;
-    if (desiredSh < baseSh * 0.92 && desiredSh >= baseSh * 0.45) {
-      autoZoom = baseSh / desiredSh;
+  let faceMinY = srcH;
+  let faceMaxY = 0;
+  let faceCx = srcW * 0.5;
+  let estFaceW = srcW * 0.25;
+
+  if (peakBin >= 0 && peakVal >= 4) {
+    let topB = peakBin;
+    let botB = peakBin;
+    const minRowThresh = Math.max(2, peakVal * 0.22);
+    while (topB > 0 && rowCounts[topB - 1] >= minRowThresh) topB--;
+    while (botB < bins - 1 && rowCounts[botB + 1] >= minRowThresh) botB++;
+
+    let totalSkin = 0;
+    let sumX = 0;
+    const widths: number[] = [];
+    for (let b = topB; b <= botB; b++) {
+      if (rowCounts[b] > 0) {
+        totalSkin += rowCounts[b];
+        sumX += rowSumX[b];
+        if (rowMaxX[b] > rowMinX[b]) widths.push(rowMaxX[b] - rowMinX[b]);
+      }
+    }
+    if (totalSkin >= 16) {
+      faceDetected = true;
+      faceMinY = (topB / bins) * srcH;
+      faceMaxY = ((botB + 1) / bins) * srcH;
+      faceCx = sumX / totalSkin;
+      widths.sort((a, b) => a - b);
+      estFaceW = widths.length > 0 ? widths[Math.floor(widths.length * 0.65)] : srcW * 0.24;
+      const effFaceH = Math.min(faceMaxY - faceMinY, Math.max(srcH * 0.16, estFaceW * 1.42));
+      const headFullH = effFaceH * 1.28;
+      const desiredSh = headFullH / 0.56;
+      if (desiredSh < baseSh * 0.92 && desiredSh >= baseSh * 0.45) {
+        autoZoom = baseSh / desiredSh;
+      }
     }
   }
 
   const effectiveZoom = Math.min(2.6, Math.max(0.85, autoZoom * safeZoom));
-  const sw = Math.min(srcW, baseSw / effectiveZoom);
-  const sh = Math.min(srcH, baseSh / effectiveZoom);
+  // Strictly lock sw/sh = targetRatio (when effectiveZoom < 1.0, zoom out via dstScale < 1.0 instead of clipping/stretching!)
+  const cropZoom = Math.max(1.0, effectiveZoom);
+  const dstScale = effectiveZoom < 1.0 ? effectiveZoom : 1.0;
+  const sw = baseSw / cropZoom;
+  const sh = baseSh / cropZoom;
 
   let sx = (srcW - sw) * 0.5;
   let sy = Math.max(0, (srcH - sh) * 0.10);
 
   if (faceDetected) {
-    const faceCx = faceSumX / faceCount;
-    const estFaceW = Math.max(srcW * 0.10, (faceMaxX - faceMinX) * 0.85);
-    const effFaceH = Math.min(faceMaxY - faceMinY, Math.max(srcH * 0.16, estFaceW * 1.45));
+    const effFaceH = Math.min(faceMaxY - faceMinY, Math.max(srcH * 0.16, estFaceW * 1.42));
     const crownY = Math.max(0, faceMinY - effFaceH * 0.28);
     const idealSy = crownY - sh * 0.09;
     sx = Math.min(srcW - sw, Math.max(0, faceCx - sw * 0.5));
@@ -281,7 +320,7 @@ export function computeSmartPortraitCropRect(
   sx = Math.min(srcW - sw, Math.max(0, sx - (panX / 100) * travelX));
   sy = Math.min(srcH - sh, Math.max(0, sy - (panY / 100) * travelY));
 
-  return { sx, sy, sw, sh, faceDetected };
+  return { sx, sy, sw, sh, dstScale, faceDetected };
 }
 
 /**
@@ -544,6 +583,7 @@ export function renderCroppedPassportTileCanvas(
     sy: 0,
     sw: rw,
     sh: rh,
+    dstScale: 1,
   };
   if (autoHeadroom) {
     const probeScale = Math.min(1, 320 / Math.max(rw, rh));
@@ -562,6 +602,7 @@ export function renderCroppedPassportTileCanvas(
         sy: pCrop.sy / probeScale,
         sw: pCrop.sw / probeScale,
         sh: pCrop.sh / probeScale,
+        dstScale: pCrop.dstScale,
       };
     }
   } else {
@@ -570,17 +611,20 @@ export function renderCroppedPassportTileCanvas(
     let bSh = rh;
     if (srcRatio > targetRatio) bSw = rh * targetRatio;
     else bSh = rw / targetRatio;
-    const sw = Math.min(rw, bSw / Math.max(0.85, zoom));
-    const sh = Math.min(rh, bSh / Math.max(0.85, zoom));
+    const safeZ = Math.min(2.5, Math.max(0.85, zoom));
+    const cropZ = Math.max(1.0, safeZ);
+    const sw = bSw / cropZ;
+    const sh = bSh / cropZ;
     crop = {
       sx: Math.min(rw - sw, Math.max(0, (rw - sw) * 0.5 - (panX / 100) * (rw - sw) * 0.5)),
       sy: Math.min(rh - sh, Math.max(0, (rh - sh) * 0.15 - (panY / 100) * (rh - sh) * 0.5)),
       sw,
       sh,
+      dstScale: safeZ < 1.0 ? safeZ : 1.0,
     };
   }
 
-  // 3. Draw cropped tile onto exact target canvas
+  // 3. Draw cropped tile onto exact target canvas (preserving exact aspect ratio even on zoom < 1.0)
   const out = document.createElement('canvas');
   out.width = tileW;
   out.height = tileH;
@@ -590,8 +634,11 @@ export function renderCroppedPassportTileCanvas(
   oCtx.fillStyle = studioBgHex || '#FFFFFF';
   oCtx.fillRect(0, 0, tileW, tileH);
 
-  // If zoomed below 1.0, aspect crop can still fill cleanly; drawImage extracts exact source rect
-  oCtx.drawImage(rotCanvas, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, tileW, tileH);
+  const dw = tileW * crop.dstScale;
+  const dh = tileH * crop.dstScale;
+  const dx = (tileW - dw) * 0.5;
+  const dy = tileH - dh; // Anchor bottom cleanly while adding studio headroom above crown when zoomed out
+  oCtx.drawImage(rotCanvas, crop.sx, crop.sy, crop.sw, crop.sh, dx, dy, dw, dh);
 
   // 4. Apply Studio Background replacement if chosen (before tone filters so bg stays pure or evenly balanced)
   if (studioBgHex) {

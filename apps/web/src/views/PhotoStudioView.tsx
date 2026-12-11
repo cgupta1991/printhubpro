@@ -4,6 +4,7 @@ import {
   Download,
   Sliders,
   RotateCw,
+  RotateCcw,
   Grid,
   Printer,
   Check,
@@ -431,6 +432,25 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
     }
   };
 
+  const handleDownloadJpg = async () => {
+    if (!tilePreviewUrl) return;
+    try {
+      const tileImg = await loadHtmlImage(tilePreviewUrl);
+      const sheetCanvas = buildPackedSheetCanvas(tileImg, 300);
+      const rawBlob: Blob | null = await new Promise((resolve) =>
+        sheetCanvas.toBlob(resolve, 'image/jpeg', 0.96)
+      );
+      if (!rawBlob) return;
+      const dpiBlob = await stampJpeg300Dpi(rawBlob);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(dpiBlob);
+      link.download = `Photo_Sheet_${selectedPreset}_${sheetLayout.count}x_300DPI_${Date.now()}.jpg`;
+      link.click();
+    } catch {
+      alert('Failed to export 300 DPI sheet image');
+    }
+  };
+
   // Real physical 300 DPI sheet direct-print pipeline (opens browser/PrintAgent native print)
   const handlePrintDirect = async () => {
     if (!tilePreviewUrl) return;
@@ -759,11 +779,20 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
 
           <div className="flex space-x-2">
             <button
+              onClick={() => setRotation((prev) => (prev + 270) % 360)}
+              className="py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center justify-center space-x-1 transition"
+              title="Rotate Left 90°"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>-90°</span>
+            </button>
+            <button
               onClick={() => setRotation((prev) => (prev + 90) % 360)}
-              className="flex-1 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 transition"
+              className="py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center justify-center space-x-1 transition"
+              title="Rotate Right 90°"
             >
               <RotateCw className="w-3.5 h-3.5" />
-              <span>Rotate 90°</span>
+              <span>+90°</span>
             </button>
             <button
               onClick={() => {
@@ -867,11 +896,20 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
               </span>
             </div>
 
-            <div className="flex items-center space-x-3 w-full sm:w-auto">
+            <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+              <button
+                onClick={handleDownloadJpg}
+                className="px-4 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center space-x-1.5 shadow-lg transition"
+                title="Download upright 300 DPI JPEG for Photoshop or photo printer"
+              >
+                <Download className="w-4 h-4" />
+                <span>300 DPI JPG</span>
+              </button>
+
               <button
                 onClick={handleDownloadPdf}
                 disabled={isExporting}
-                className="flex-1 sm:flex-none px-6 py-3 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-700 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center space-x-2 shadow-lg transition"
+                className="flex-1 sm:flex-none px-5 py-3 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-700 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center space-x-2 shadow-lg transition"
               >
                 <Download className="w-4 h-4" />
                 <span>
