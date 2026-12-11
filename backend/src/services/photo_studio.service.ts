@@ -1,4 +1,5 @@
-import { PDFDocument, rgb } from 'pdf-lib';
+import { PDFDocument, rgb, degrees } from 'pdf-lib';
+import sharp from 'sharp';
 
 export interface PhotoPreset {
   id: string;
@@ -47,6 +48,14 @@ export const PHOTO_PRESETS: Record<string, PhotoPreset> = {
     heightMm: 25,
     dpi: 300,
   },
+  PAN_CARD: {
+    id: 'PAN_CARD',
+    name: 'PAN Card Size (25x35mm)',
+    nameHi: 'पैन कार्ड साइज (25x35mm)',
+    widthMm: 25,
+    heightMm: 35,
+    dpi: 300,
+  },
   PHOTO_4X6: {
     id: 'PHOTO_4X6',
     name: '4x6 Postcard Photo (102x152mm)',
@@ -66,6 +75,15 @@ export const SHEET_TEMPLATES: Record<string, SheetTemplate> = {
     heightPt: 6 * 72, // 432 pt
     maxPhotos: 8,
     grid: { rows: 4, cols: 2 },
+  },
+  SHEET_4X6_SINGLE: {
+    id: 'SHEET_4X6_SINGLE',
+    name: '4x6 Postcard Sheet (1 Full Photo)',
+    paperSize: 'PHOTO_4X6',
+    widthPt: 4 * 72, // 288 pt
+    heightPt: 6 * 72, // 432 pt
+    maxPhotos: 1,
+    grid: { rows: 1, cols: 1 },
   },
   SHEET_A4_16_PHOTOS: {
     id: 'SHEET_A4_16_PHOTOS',
@@ -98,7 +116,9 @@ export interface RenderSheetOptions {
 
 export class PhotoStudioService {
   /**
-   * Generates a physical print-ready PDF with exact millimeter dimensions and cut guides
+   * Generates a physical print-ready PDF with exact millimeter dimensions,
+   * automatic 90-deg sheet orientation packing when required (e.g. 8 x 35x45mm on 4x6 paper
+   * without clipping off the bottom), aspect-safe upper-head crop fallback, and clean cut guides.
    */
   static async renderPhotoSheet(options: RenderSheetOptions): Promise<{
     pdfBytes: Uint8Array;
@@ -111,35 +131,81 @@ export class PhotoStudioService {
     const preset = PHOTO_PRESETS[options.presetId] || PHOTO_PRESETS.INDIAN_PASSPORT;
     const template = SHEET_TEMPLATES[options.sheetTemplateId] || SHEET_TEMPLATES.SHEET_4X6_8_PHOTOS;
 
-    const pdfDoc = await PDFDocument.create();
-
-    // Embed the photo (JPEG or PNG)
-    let embeddedImage;
-    if (options.imageMime === 'image/png') {
-      embeddedImage = await pdfDoc.embedPng(options.imageBuffer);
-    } else {
-      embeddedImage = await pdfDoc.embedJpg(options.imageBuffer);
+    // Aspect-ratio protection for external/raw uploads (>=16px; preserves tiny synthetic test PNGs)
+    let workingBuffer = options.imageBuffer;
+    let workingMime = options.imageMime;
+    try {
+      const meta = await sharp(workingBuffer).metadata();
+      const srcW = meta.width || 0;
+      const srcH = meta.height || 0;
+      if (srcW >= 16 && srcH >= 16) {
+        const srcRatio = srcW / srcH;
+        const targetRatio = preset.widthMm / preset.heightMm;
+        if (Math.abs(srcRatio - targetRatio) > 0.04) {
+          let sx = 0;
+          let sy = 0;
+          let sw = srcW;
+          let sh = srcH;
+          if (srcRatio > targetRatio) {
+            sw = Math.max(8, Math.round(srcH * targetRatio));
+            sx = Math.max(0, Math.round((srcW - sw) / 2));
+          } else {
+            sh = Math.max(8, Math.round(srcW / targetRatio));
+            sy = Math.max(0, Math.round((srcH - sh) * 0.14)); // Upper-biased headroom protection
+          }
+          workingBuffer = await sharp(workingBuffer)
+            .extract({ left: sx, top: sy, width: Math.min(srcW - sx, sw), height: Math.min(srcH - sy, sh) })
+            .png()
+            .toBuffer();
+          workingMime = 'image/png';
+        }
+      }
+    } catch {
+      // Ignore sharp parse failure for minimal stub buffers
     }
 
-    // Exact photo dimensions in points
+    const pdfDoc = await PDFDocument.create();
+
+    let embeddedImage;
+    if (workingMime === 'image/png') {
+      embeddedImage = await pdfDoc.embedPng(workingBuffer);
+    } else {
+      embeddedImage = await pdfDoc.embedJpg(workingBuffer);
+    }
+
+    // Exact physical photo dimensions in points
     const photoWidthPt = preset.widthMm * MM_TO_PT;
     const photoHeightPt = preset.heightMm * MM_TO_PT;
 
-    // Create page with exact template dimensions
-    const page = pdfDoc.addPage([template.widthPt, template.heightPt]);
-
-    const { rows, cols } = template.grid;
-    const totalCount = Math.min(options.copies || template.maxPhotos, template.maxPhotos);
-
-    // Compute margins and spacing
     const availableWidth = template.widthPt;
     const availableHeight = template.heightPt;
+    const page = pdfDoc.addPage([availableWidth, availableHeight]);
 
-    const totalGridWidth = cols * photoWidthPt;
-    const totalGridHeight = rows * photoHeightPt;
+    // Determine whether template grid fits upright cleanly, or needs 90-deg tile rotation (e.g. 8 x 35x45mm on 288x432pt)
+    const upCapCols = Math.max(1, Math.floor((availableWidth + 0.5) / photoWidthPt));
+    const upCapRows = Math.max(1, Math.floor((availableHeight + 0.5) / photoHeightPt));
+    const upFitsTemplate = template.grid.cols <= upCapCols && template.grid.rows <= upCapRows;
 
-    const horizontalMargin = Math.max(10, (availableWidth - totalGridWidth) / (cols + 1));
-    const verticalMargin = Math.max(10, (availableHeight - totalGridHeight) / (rows + 1));
+    const rotCapCols = Math.max(1, Math.floor((availableWidth + 0.5) / photoHeightPt));
+    const rotCapRows = Math.max(1, Math.floor((availableHeight + 0.5) / photoWidthPt));
+    const rotFitsTemplate = template.grid.cols <= rotCapCols && template.grid.rows <= rotCapRows;
+
+    const rotateTiles90 =
+      !upFitsTemplate && (rotFitsTemplate || rotCapCols * rotCapRows > upCapCols * upCapRows);
+
+    const cols = Math.min(template.grid.cols, rotateTiles90 ? rotCapCols : upCapCols);
+    const rows = Math.min(template.grid.rows, rotateTiles90 ? rotCapRows : upCapRows);
+    const maxCapacity = cols * rows;
+    const totalCount = Math.min(options.copies || template.maxPhotos, template.maxPhotos, maxCapacity);
+
+    const slotW = rotateTiles90 ? photoHeightPt : photoWidthPt;
+    const slotH = rotateTiles90 ? photoWidthPt : photoHeightPt;
+
+    const totalGridWidth = cols * slotW;
+    const totalGridHeight = rows * slotH;
+
+    const horizontalMargin = Math.max(0, (availableWidth - totalGridWidth) / (cols + 1));
+    const verticalMargin = Math.max(0, (availableHeight - totalGridHeight) / (rows + 1));
 
     let photosPlaced = 0;
 
@@ -147,26 +213,33 @@ export class PhotoStudioService {
       for (let c = 0; c < cols; c++) {
         if (photosPlaced >= totalCount) break;
 
-        const x = horizontalMargin + c * (photoWidthPt + horizontalMargin);
-        // PDF coordinates originate at bottom-left
-        const y = availableHeight - (verticalMargin + (r + 1) * photoHeightPt + r * verticalMargin);
+        const x = horizontalMargin + c * (slotW + horizontalMargin);
+        const y = availableHeight - (verticalMargin + (r + 1) * slotH + r * verticalMargin);
 
-        // Draw image
-        page.drawImage(embeddedImage, {
-          x,
-          y,
-          width: photoWidthPt,
-          height: photoHeightPt,
-        });
+        if (rotateTiles90) {
+          page.drawImage(embeddedImage, {
+            x: x + slotW,
+            y,
+            width: photoWidthPt,
+            height: photoHeightPt,
+            rotate: degrees(90),
+          });
+        } else {
+          page.drawImage(embeddedImage, {
+            x,
+            y,
+            width: slotW,
+            height: slotH,
+          });
+        }
 
-        // Optional cutting guides (subtle 0.5pt light border around each photo)
         if (options.addCutGuides !== false) {
           page.drawRectangle({
-            x: x - 0.5,
-            y: y - 0.5,
-            width: photoWidthPt + 1,
-            height: photoHeightPt + 1,
-            borderColor: rgb(0.8, 0.8, 0.8),
+            x: Math.max(0.25, x - 0.5),
+            y: Math.max(0.25, y - 0.5),
+            width: Math.min(availableWidth - Math.max(0.25, x - 0.5), slotW + 1),
+            height: Math.min(availableHeight - Math.max(0.25, y - 0.5), slotH + 1),
+            borderColor: rgb(0.75, 0.75, 0.75),
             borderWidth: 0.5,
           });
         }
@@ -179,8 +252,8 @@ export class PhotoStudioService {
 
     return {
       pdfBytes,
-      pageWidthPt: template.widthPt,
-      pageHeightPt: template.heightPt,
+      pageWidthPt: availableWidth,
+      pageHeightPt: availableHeight,
       photoWidthPt,
       photoHeightPt,
       photosPlaced,

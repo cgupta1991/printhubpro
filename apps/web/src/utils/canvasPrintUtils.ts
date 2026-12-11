@@ -187,6 +187,451 @@ export function computePassportGridSpec(
   };
 }
 
+function isPortraitSkinPixel(r: number, g: number, b: number): boolean {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  return r > 80 && g > 35 && b > 18 && max - min > 14 && r > g && r > b && Math.abs(r - g) > 10;
+}
+
+/**
+ * Computes an automatic head-and-shoulders passport crop rectangle matching `targetRatio`,
+ * ensuring clean top headroom above the person's hair/forehead (never slicing off the forehead).
+ */
+export function computeSmartPortraitCropRect(
+  rgba: Uint8Array | Uint8ClampedArray,
+  srcW: number,
+  srcH: number,
+  targetRatio: number,
+  zoom: number = 1,
+  panX: number = 0,
+  panY: number = 0
+): { sx: number; sy: number; sw: number; sh: number; faceDetected: boolean } {
+  const srcRatio = srcW / Math.max(1, srcH);
+  const safeZoom = Math.min(2.5, Math.max(0.85, zoom));
+
+  let baseSw = srcW;
+  let baseSh = srcH;
+  if (srcRatio > targetRatio) {
+    baseSh = srcH;
+    baseSw = baseSh * targetRatio;
+  } else {
+    baseSw = srcW;
+    baseSh = baseSw / targetRatio;
+  }
+
+  const xMin = Math.floor(srcW * 0.15);
+  const xMax = Math.ceil(srcW * 0.85);
+  const yMaxFace = Math.ceil(srcH * 0.78);
+  let faceMinY = srcH;
+  let faceMaxY = 0;
+  let faceMinX = srcW;
+  let faceMaxX = 0;
+  let faceSumX = 0;
+  let faceCount = 0;
+
+  const step = Math.max(1, Math.floor(Math.max(srcW, srcH) / 240));
+  for (let y = 0; y < yMaxFace; y += step) {
+    for (let x = xMin; x < xMax; x += step) {
+      const p = (y * srcW + x) * 4;
+      if (rgba[p + 3] < 30) continue;
+      if (isPortraitSkinPixel(rgba[p], rgba[p + 1], rgba[p + 2])) {
+        if (y < faceMinY) faceMinY = y;
+        if (y > faceMaxY) faceMaxY = y;
+        if (x < faceMinX) faceMinX = x;
+        if (x > faceMaxX) faceMaxX = x;
+        faceSumX += x;
+        faceCount++;
+      }
+    }
+  }
+
+  let autoZoom = 1.0;
+  let faceDetected = false;
+  if (faceCount >= 20 && faceMaxY > faceMinY) {
+    faceDetected = true;
+    const rawSpanY = faceMaxY - faceMinY;
+    const estFaceW = Math.max(srcW * 0.10, (faceMaxX - faceMinX) * 0.85);
+    const effFaceH = Math.min(rawSpanY, Math.max(srcH * 0.16, estFaceW * 1.45));
+    const headFullH = effFaceH * 1.28;
+    const desiredSh = headFullH / 0.56;
+    if (desiredSh < baseSh * 0.92 && desiredSh >= baseSh * 0.45) {
+      autoZoom = baseSh / desiredSh;
+    }
+  }
+
+  const effectiveZoom = Math.min(2.6, Math.max(0.85, autoZoom * safeZoom));
+  const sw = Math.min(srcW, baseSw / effectiveZoom);
+  const sh = Math.min(srcH, baseSh / effectiveZoom);
+
+  let sx = (srcW - sw) * 0.5;
+  let sy = Math.max(0, (srcH - sh) * 0.10);
+
+  if (faceDetected) {
+    const faceCx = faceSumX / faceCount;
+    const estFaceW = Math.max(srcW * 0.10, (faceMaxX - faceMinX) * 0.85);
+    const effFaceH = Math.min(faceMaxY - faceMinY, Math.max(srcH * 0.16, estFaceW * 1.45));
+    const crownY = Math.max(0, faceMinY - effFaceH * 0.28);
+    const idealSy = crownY - sh * 0.09;
+    sx = Math.min(srcW - sw, Math.max(0, faceCx - sw * 0.5));
+    sy = Math.min(srcH - sh, Math.max(0, idealSy));
+  }
+
+  const travelX = Math.max(sw * 0.35, srcW - sw);
+  const travelY = Math.max(sh * 0.35, srcH - sh);
+  sx = Math.min(srcW - sw, Math.max(0, sx - (panX / 100) * travelX));
+  sy = Math.min(srcH - sh, Math.max(0, sy - (panY / 100) * travelY));
+
+  return { sx, sy, sw, sh, faceDetected };
+}
+
+/**
+ * Replaces portrait/selfie background with a clean solid studio color (White/Sky/Govt Blue/Gray)
+ * while preserving hair, skin, and inner clothing via border flood-fill + torso palette protection.
+ */
+export function replacePortraitBackgroundRgba(
+  rgba: Uint8ClampedArray | Uint8Array,
+  w: number,
+  h: number,
+  bgHex: string
+): Uint8ClampedArray {
+  const hex = bgHex.replace('#', '');
+  const bgR = parseInt(hex.slice(0, 2), 16) || 255;
+  const bgG = parseInt(hex.slice(2, 4), 16) || 255;
+  const bgB = parseInt(hex.slice(4, 6), 16) || 255;
+
+  const total = w * h;
+  const Q = 8;
+  const borderHist = new Float32Array(Q * Q * Q);
+  let borderSamples = 0;
+  const borderSamplesRgb: number[] = [];
+
+  const bx = Math.max(4, Math.round(w * 0.09));
+  const byTop = Math.max(4, Math.round(h * 0.07));
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const isCenterHead = y < byTop * 2 && x > w * 0.28 && x < w * 0.72;
+      const isBottomCenterShoulder = y > h * 0.74 && x > w * 0.16 && x < w * 0.84;
+      const isBorder =
+        ((y < byTop && !isCenterHead) || x < bx || x >= w - bx) && !isBottomCenterShoulder;
+      if (!isBorder) continue;
+      const p = (y * w + x) * 4;
+      if (rgba[p + 3] < 20) continue;
+      const r = rgba[p];
+      const g = rgba[p + 1];
+      const b = rgba[p + 2];
+      if (isPortraitSkinPixel(r, g, b)) continue;
+      const qr = Math.min(Q - 1, Math.floor((r * Q) / 256));
+      const qg = Math.min(Q - 1, Math.floor((g * Q) / 256));
+      const qb = Math.min(Q - 1, Math.floor((b * Q) / 256));
+      borderHist[(qr * Q + qg) * Q + qb] += 1;
+      borderSamples++;
+      if ((x + y) % 3 === 0) borderSamplesRgb.push(r, g, b);
+    }
+  }
+  if (borderSamples < 12) return new Uint8ClampedArray(rgba);
+
+  const smoothHist = new Float32Array(Q * Q * Q);
+  for (let r = 0; r < Q; r++) {
+    for (let g = 0; g < Q; g++) {
+      for (let b = 0; b < Q; b++) {
+        let sum = 0;
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dg = -1; dg <= 1; dg++) {
+            for (let db = -1; db <= 1; db++) {
+              const rr = r + dr;
+              const gg = g + dg;
+              const bb = b + db;
+              if (rr >= 0 && rr < Q && gg >= 0 && gg < Q && bb >= 0 && bb < Q) {
+                const d = Math.abs(dr) + Math.abs(dg) + Math.abs(db);
+                sum += borderHist[(rr * Q + gg) * Q + bb] * (d === 0 ? 1.0 : d === 1 ? 0.35 : 0.12);
+              }
+            }
+          }
+        }
+        smoothHist[(r * Q + g) * Q + b] = sum / borderSamples;
+      }
+    }
+  }
+
+  const torsoHist = new Float32Array(Q * Q * Q);
+  let torsoSamples = 0;
+  for (let y = Math.floor(h * 0.78); y < Math.floor(h * 0.96); y++) {
+    for (let x = Math.floor(w * 0.38); x < Math.floor(w * 0.62); x++) {
+      const p = (y * w + x) * 4;
+      const qr = Math.min(Q - 1, Math.floor((rgba[p] * Q) / 256));
+      const qg = Math.min(Q - 1, Math.floor((rgba[p + 1] * Q) / 256));
+      const qb = Math.min(Q - 1, Math.floor((rgba[p + 2] * Q) / 256));
+      torsoHist[(qr * Q + qg) * Q + qb] += 1;
+      torsoSamples++;
+    }
+  }
+
+  const sampleStep = Math.max(1, Math.floor(borderSamplesRgb.length / 3 / 180));
+  const repBg: [number, number, number][] = [];
+  for (let i = 0; i < borderSamplesRgb.length; i += sampleStep * 3) {
+    repBg.push([borderSamplesRgb[i], borderSamplesRgb[i + 1], borderSamplesRgb[i + 2]]);
+  }
+
+  const isBg = new Uint8Array(total);
+  const visited = new Uint8Array(total);
+  const qx: number[] = [];
+  const qy: number[] = [];
+  let qh = 0;
+
+  const canStepBg = (x: number, y: number): boolean => {
+    const p = (y * w + x) * 4;
+    const r = rgba[p];
+    const g = rgba[p + 1];
+    const b = rgba[p + 2];
+
+    if (isPortraitSkinPixel(r, g, b) && x > w * 0.22 && x < w * 0.78 && y > h * 0.08 && y < h * 0.78) {
+      return false;
+    }
+
+    const qr = Math.min(Q - 1, Math.floor((r * Q) / 256));
+    const qg = Math.min(Q - 1, Math.floor((g * Q) / 256));
+    const qb = Math.min(Q - 1, Math.floor((b * Q) / 256));
+    const bgScore = smoothHist[(qr * Q + qg) * Q + qb];
+    const torsoScore = torsoSamples > 0 ? torsoHist[(qr * Q + qg) * Q + qb] / torsoSamples : 0;
+
+    if (y > h * 0.65 && Math.abs(x - w * 0.5) < w * 0.28 && torsoScore >= 0.015) {
+      return false;
+    }
+    if (bgScore >= 0.010 && bgScore >= torsoScore * 0.45) return true;
+
+    let minD = Infinity;
+    for (let k = 0; k < repBg.length; k++) {
+      const dr = r - repBg[k][0];
+      const dg = g - repBg[k][1];
+      const db = b - repBg[k][2];
+      const d = dr * dr + dg * dg + db * db;
+      if (d < minD) minD = d;
+    }
+    return minD <= 32 * 32 && torsoScore < 0.025;
+  };
+
+  const trySeed = (x: number, y: number) => {
+    const i = y * w + x;
+    if (!visited[i] && canStepBg(x, y)) {
+      visited[i] = 1;
+      isBg[i] = 1;
+      qx.push(x);
+      qy.push(y);
+    }
+  };
+
+  for (let x = 0; x < w; x++) trySeed(x, 0);
+  for (let y = 0; y < Math.floor(h * 0.78); y++) {
+    trySeed(0, y);
+    trySeed(w - 1, y);
+  }
+
+  while (qh < qx.length) {
+    const cx = qx[qh];
+    const cy = qy[qh];
+    qh++;
+    const nbs = [
+      [cx + 1, cy],
+      [cx - 1, cy],
+      [cx, cy + 1],
+      [cx, cy - 1],
+    ];
+    for (const [nx, ny] of nbs) {
+      if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+      const ni = ny * w + nx;
+      if (visited[ni]) continue;
+      visited[ni] = 1;
+      if (canStepBg(nx, ny)) {
+        isBg[ni] = 1;
+        qx.push(nx);
+        qy.push(ny);
+      }
+    }
+  }
+
+  const out = new Uint8ClampedArray(rgba);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let fgVotes = 0;
+      let cnt = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+            fgVotes += isBg[ny * w + nx] ? 0 : 1;
+            cnt++;
+          }
+        }
+      }
+      const fg = fgVotes / Math.max(1, cnt);
+      const p = (y * w + x) * 4;
+      out[p] = Math.round(out[p] * fg + bgR * (1 - fg));
+      out[p + 1] = Math.round(out[p + 1] * fg + bgG * (1 - fg));
+      out[p + 2] = Math.round(out[p + 2] * fg + bgB * (1 - fg));
+      out[p + 3] = 255;
+    }
+  }
+  return out;
+}
+
+export interface PassportTileRenderOptions {
+  rotationDeg?: number;
+  brightnessPct?: number; // 100 = neutral
+  contrastPct?: number; // 100 = neutral
+  saturationPct?: number; // 100 = neutral
+  warmth?: number; // -30..+30
+  zoom?: number; // 0.85..2.5
+  panX?: number; // -50..50
+  panY?: number; // -50..50
+  studioBgHex?: string | null; // null = keep original
+  autoHeadroom?: boolean;
+}
+
+/**
+ * Renders a crisp, exact-dimension passport/photo tile canvas with rotation,
+ * automatic head-and-shoulders headroom framing (prevents forehead clipping),
+ * optional studio background replacement, and color/brightness baking.
+ */
+export function renderCroppedPassportTileCanvas(
+  img: HTMLImageElement,
+  tileW: number,
+  tileH: number,
+  opts: PassportTileRenderOptions = {}
+): HTMLCanvasElement {
+  const {
+    rotationDeg = 0,
+    brightnessPct = 100,
+    contrastPct = 100,
+    saturationPct = 100,
+    warmth = 0,
+    zoom = 1,
+    panX = 0,
+    panY = 0,
+    studioBgHex = null,
+    autoHeadroom = true,
+  } = opts;
+
+  const origW = img.naturalWidth || img.width || tileW;
+  const origH = img.naturalHeight || img.height || tileH;
+  const rotNorm = ((rotationDeg % 360) + 360) % 360;
+  const swap = rotNorm === 90 || rotNorm === 270;
+  const rw = swap ? origH : origW;
+  const rh = swap ? origW : origH;
+
+  // 1. Rotate source onto working canvas
+  const rotCanvas = document.createElement('canvas');
+  rotCanvas.width = rw;
+  rotCanvas.height = rh;
+  const rCtx = rotCanvas.getContext('2d');
+  if (rCtx) {
+    rCtx.translate(rw / 2, rh / 2);
+    rCtx.rotate((rotNorm * Math.PI) / 180);
+    rCtx.drawImage(img, -origW / 2, -origH / 2, origW, origH);
+  }
+
+  // 2. Determine smart portrait crop rectangle at target aspect ratio
+  const targetRatio = tileW / Math.max(1, tileH);
+  let crop = {
+    sx: 0,
+    sy: 0,
+    sw: rw,
+    sh: rh,
+  };
+  if (autoHeadroom) {
+    const probeScale = Math.min(1, 320 / Math.max(rw, rh));
+    const pw = Math.max(20, Math.round(rw * probeScale));
+    const ph = Math.max(20, Math.round(rh * probeScale));
+    const pCanvas = document.createElement('canvas');
+    pCanvas.width = pw;
+    pCanvas.height = ph;
+    const pCtx = pCanvas.getContext('2d');
+    if (pCtx) {
+      pCtx.drawImage(rotCanvas, 0, 0, pw, ph);
+      const pData = pCtx.getImageData(0, 0, pw, ph).data;
+      const pCrop = computeSmartPortraitCropRect(pData, pw, ph, targetRatio, zoom, panX, panY);
+      crop = {
+        sx: pCrop.sx / probeScale,
+        sy: pCrop.sy / probeScale,
+        sw: pCrop.sw / probeScale,
+        sh: pCrop.sh / probeScale,
+      };
+    }
+  } else {
+    const srcRatio = rw / Math.max(1, rh);
+    let bSw = rw;
+    let bSh = rh;
+    if (srcRatio > targetRatio) bSw = rh * targetRatio;
+    else bSh = rw / targetRatio;
+    const sw = Math.min(rw, bSw / Math.max(0.85, zoom));
+    const sh = Math.min(rh, bSh / Math.max(0.85, zoom));
+    crop = {
+      sx: Math.min(rw - sw, Math.max(0, (rw - sw) * 0.5 - (panX / 100) * (rw - sw) * 0.5)),
+      sy: Math.min(rh - sh, Math.max(0, (rh - sh) * 0.15 - (panY / 100) * (rh - sh) * 0.5)),
+      sw,
+      sh,
+    };
+  }
+
+  // 3. Draw cropped tile onto exact target canvas
+  const out = document.createElement('canvas');
+  out.width = tileW;
+  out.height = tileH;
+  const oCtx = out.getContext('2d');
+  if (!oCtx) return out;
+
+  oCtx.fillStyle = studioBgHex || '#FFFFFF';
+  oCtx.fillRect(0, 0, tileW, tileH);
+
+  // If zoomed below 1.0, aspect crop can still fill cleanly; drawImage extracts exact source rect
+  oCtx.drawImage(rotCanvas, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, tileW, tileH);
+
+  // 4. Apply Studio Background replacement if chosen (before tone filters so bg stays pure or evenly balanced)
+  if (studioBgHex) {
+    const tileImg = oCtx.getImageData(0, 0, tileW, tileH);
+    const replaced = replacePortraitBackgroundRgba(tileImg.data, tileW, tileH, studioBgHex);
+    tileImg.data.set(replaced);
+    oCtx.putImageData(tileImg, 0, 0);
+  }
+
+  // 5. Bake brightness, contrast, saturation, and warmth cleanly into pixels
+  if (brightnessPct !== 100 || contrastPct !== 100 || saturationPct !== 100 || warmth !== 0) {
+    const bDelta = ((brightnessPct - 100) / 100) * 128;
+    const cVal = contrastPct / 100;
+    const sVal = saturationPct / 100;
+    const pxData = oCtx.getImageData(0, 0, tileW, tileH);
+    const d = pxData.data;
+    for (let i = 0; i < d.length; i += 4) {
+      let r = d[i];
+      let g = d[i + 1];
+      let b = d[i + 2];
+
+      r = (r - 128) * cVal + 128 + bDelta;
+      g = (g - 128) * cVal + 128 + bDelta;
+      b = (b - 128) * cVal + 128 + bDelta;
+
+      if (sVal !== 1) {
+        const l = 0.299 * r + 0.587 * g + 0.114 * b;
+        r = l + (r - l) * sVal;
+        g = l + (g - l) * sVal;
+        b = l + (b - l) * sVal;
+      }
+
+      if (warmth !== 0) {
+        r += warmth * 0.85;
+        b -= warmth * 0.85;
+      }
+
+      d[i] = Math.min(255, Math.max(0, Math.round(r)));
+      d[i + 1] = Math.min(255, Math.max(0, Math.round(g)));
+      d[i + 2] = Math.min(255, Math.max(0, Math.round(b)));
+    }
+    oCtx.putImageData(pxData, 0, 0);
+  }
+
+  return out;
+}
+
 export function getPhysicalPaper300Dpi(
   paperSize: string,
   orientation: 'portrait' | 'landscape' = 'portrait'

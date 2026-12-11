@@ -92,4 +92,26 @@ describe('Phase 2 — Professional Photo Studio & Sheet Packing Engine', () => {
     expect(res.status).toBe(400);
     expect(res.body.success).toBe(false);
   });
+
+  it('6. Render Sheet should prevent physical overflow for 2x2 inch US Visa on 4x6 paper and support 1-photo 4x6 Postcard mode', async () => {
+    const visaRes = await request(app).post('/api/v1/studio/photo/render-sheet').send({
+      presetId: 'US_VISA',
+      sheetTemplateId: 'SHEET_4X6_8_PHOTOS',
+      copies: 8,
+      imageBase64: samplePngBase64,
+    });
+    expect(visaRes.status).toBe(200);
+    expect(visaRes.body.data.photosPlaced).toBe(6);
+
+    const postcardRes = await request(app).post('/api/v1/studio/photo/render-sheet').send({
+      presetId: 'PHOTO_4X6',
+      sheetTemplateId: 'SHEET_4X6_SINGLE',
+      copies: 1,
+      imageBase64: samplePngBase64,
+    });
+    expect(postcardRes.status).toBe(200);
+    expect(postcardRes.body.data.photosPlaced).toBe(1);
+    expect(postcardRes.body.data.pageWidthPt).toBe(288);
+    expect(postcardRes.body.data.pageHeightPt).toBe(432);
+  });
 });

@@ -16,6 +16,7 @@ import {
 import {
   processImageWithStats,
   computePassportGridSpec,
+  renderCroppedPassportTileCanvas,
   PASSPORT_PHOTO_SPECS,
   PassportPhotoSizeId,
   stampJpeg300Dpi,
@@ -184,68 +185,34 @@ export const PassportPhotoModal: React.FC<PassportPhotoModalProps> = ({
 
       // Exact @300 DPI single tile (e.g. 600x600 px for 2x2 inch)
       const { photoW, photoH } = grid;
-      const singleCanvas = document.createElement('canvas');
-      singleCanvas.width = photoW;
-      singleCanvas.height = photoH;
-      const sCtx = singleCanvas.getContext('2d');
-      if (!sCtx) return;
-
-      let fillBg = '#FFFFFF';
-      if (bgColorPreset === 'BLUE') fillBg = '#93C5FD';
-      if (bgColorPreset === 'GRAY') fillBg = '#E2E8F0';
-      sCtx.fillStyle = fillBg;
-      sCtx.fillRect(0, 0, photoW, photoH);
 
       // Smart Auto-Trim only if dead scan margin >= 10% (keeps studio backdrop intact)
       const preCrop = processImageWithStats(img, { autoTrim: true, cleanMode: 'none' });
-      const sourceImg: CanvasImageSource =
-        preCrop.cropped && preCrop.removedAreaPercent >= 10 ? preCrop.canvas : img;
-
-      const srcW =
-        sourceImg instanceof HTMLCanvasElement ? sourceImg.width : img.naturalWidth || img.width;
-      const srcH =
-        sourceImg instanceof HTMLCanvasElement ? sourceImg.height : img.naturalHeight || img.height;
-      const srcRatio = srcW / Math.max(1, srcH);
-      const targetRatio = photoW / Math.max(1, photoH);
-
-      let sx = 0;
-      let sy = 0;
-      let sw = srcW;
-      let sh = srcH;
-
-      if (srcRatio > targetRatio) {
-        sw = srcH * targetRatio;
-        sx = (srcW - sw) / 2;
-      } else {
-        sh = srcW / targetRatio;
-        sy = (srcH - sh) * 0.15;
+      let readyImg = img;
+      if (preCrop.cropped && preCrop.removedAreaPercent >= 10) {
+        const trimmedImg = new Image();
+        trimmedImg.src = preCrop.canvas.toDataURL('image/png');
+        await new Promise((res) => {
+          trimmedImg.onload = res;
+        });
+        readyImg = trimmedImg;
       }
+      if (cancelled) return;
 
-      sCtx.drawImage(sourceImg, sx, sy, sw, sh, 0, 0, photoW, photoH);
+      let studioBgHex: string | null = null;
+      if (bgColorPreset === 'WHITE') studioBgHex = '#FFFFFF';
+      if (bgColorPreset === 'BLUE') studioBgHex = '#93C5FD';
+      if (bgColorPreset === 'GRAY') studioBgHex = '#E2E8F0';
 
-      // Brightness & Contrast (skipped at 0/0 to keep natural colors untouched)
-      if (brightness !== 0 || contrast !== 0) {
-        try {
-          const imgData = sCtx.getImageData(0, 0, photoW, photoH);
-          const data = imgData.data;
-          const cFactor = (259 * (contrast + 255)) / (255 * (259 - contrast));
+      const brightnessPct = Math.round(100 + (brightness / 128) * 100);
+      const contrastPct = Math.round(100 + (contrast / 128) * 100);
 
-          for (let i = 0; i < data.length; i += 4) {
-            let r = data[i];
-            let g = data[i + 1];
-            let b = data[i + 2];
-
-            r = cFactor * (r - 128) + 128 + brightness;
-            g = cFactor * (g - 128) + 128 + brightness;
-            b = cFactor * (b - 128) + 128 + brightness;
-
-            data[i] = Math.min(255, Math.max(0, r));
-            data[i + 1] = Math.min(255, Math.max(0, g));
-            data[i + 2] = Math.min(255, Math.max(0, b));
-          }
-          sCtx.putImageData(imgData, 0, 0);
-        } catch (_) {}
-      }
+      const singleCanvas = renderCroppedPassportTileCanvas(readyImg, photoW, photoH, {
+        brightnessPct,
+        contrastPct,
+        studioBgHex,
+        autoHeadroom: true,
+      });
 
       // Tile exact physical tiles across selected paper size
       let placedCount = 0;

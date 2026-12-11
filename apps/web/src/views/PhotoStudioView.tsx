@@ -1,74 +1,307 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Camera, Download, Sliders, RotateCw, Grid, Printer, Check, Undo2, Sparkles, Image as ImageIcon } from 'lucide-react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import {
+  Camera,
+  Download,
+  Sliders,
+  RotateCw,
+  Grid,
+  Printer,
+  Check,
+  Undo2,
+  Sparkles,
+  Image as ImageIcon,
+  ZoomIn,
+  Move,
+  Eye,
+} from 'lucide-react';
+import {
+  MM_TO_PX_300DPI,
+  loadHtmlImage,
+  renderCroppedPassportTileCanvas,
+  stampJpeg300Dpi,
+} from '../utils/canvasPrintUtils';
 
 interface PhotoStudioViewProps {
   lang: 'en' | 'hi';
 }
 
-export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
-  // Preset & Sheet Template states
-  const [selectedPreset, setSelectedPreset] = useState('INDIAN_PASSPORT');
-  const [sheetTemplate, setSheetTemplate] = useState('SHEET_4X6_8_PHOTOS');
-  const [photoCopies, setPhotoCopies] = useState(8);
+interface PresetSpec {
+  id: string;
+  labelEn: string;
+  labelHi: string;
+  widthMm: number;
+  heightMm: number;
+}
 
-  // Adjustment Controls
-  const [brightness, setBrightness] = useState(100); // 0 - 200%
-  const [contrast, setContrast] = useState(100); // 0 - 200%
-  const [saturation, setSaturation] = useState(100); // 0 - 200%
-  const [warmth, setWarmth] = useState(0); // -50 (cool) to +50 (warm)
-  const [rotation, setRotation] = useState(0); // 0, 90, 180, 270
+const STUDIO_PRESETS: Record<string, PresetSpec> = {
+  INDIAN_PASSPORT: {
+    id: 'INDIAN_PASSPORT',
+    labelEn: '🇮🇳 Indian Passport / PAN (35×45 mm)',
+    labelHi: '🇮🇳 भारतीय पासपोर्ट (35×45 mm)',
+    widthMm: 35,
+    heightMm: 45,
+  },
+  US_VISA: {
+    id: 'US_VISA',
+    labelEn: '🇺🇸 US / Schengen Visa (2×2 in / 51×51 mm)',
+    labelHi: '🇺🇸 यूएस / वीज़ा (2×2 इंच)',
+    widthMm: 50.8,
+    heightMm: 50.8,
+  },
+  STAMP_SIZE: {
+    id: 'STAMP_SIZE',
+    labelEn: '📮 Stamp Size Photo (20×25 mm)',
+    labelHi: '📮 स्टाम्प साइज (20×25 mm)',
+    widthMm: 20,
+    heightMm: 25,
+  },
+  PAN_CARD: {
+    id: 'PAN_CARD',
+    labelEn: '🪪 PAN / Govt Form (25×35 mm)',
+    labelHi: '🪪 पैन / सरकारी फॉर्म (25×35 mm)',
+    widthMm: 25,
+    heightMm: 35,
+  },
+  PHOTO_4X6: {
+    id: 'PHOTO_4X6',
+    labelEn: '🖼️ 4×6 Full Postcard Photo (102×152 mm)',
+    labelHi: '🖼️ 4×6 फुल पोस्टकार्ड फोटो',
+    widthMm: 101.6,
+    heightMm: 152.4,
+  },
+};
+
+const STUDIO_BG_OPTIONS = [
+  { id: 'ORIGINAL', name: 'Original', color: null as string | null, swatchClass: 'bg-gradient-to-tr from-emerald-200 to-sky-200 border-slate-300' },
+  { id: 'WHITE', name: 'Pure White', color: '#FFFFFF', swatchClass: 'bg-white border-slate-300' },
+  { id: 'SKY_BLUE', name: 'Sky Blue', color: '#E0F2FE', swatchClass: 'bg-sky-100 border-sky-300' },
+  { id: 'GOVT_BLUE', name: 'Govt Blue', color: '#2563EB', swatchClass: 'bg-blue-600 border-blue-700' },
+  { id: 'LIGHT_GRAY', name: 'Light Gray', color: '#E2E8F0', swatchClass: 'bg-slate-200 border-slate-400' },
+];
+
+export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
+  const [selectedPreset, setSelectedPreset] = useState<string>('INDIAN_PASSPORT');
+  const [sheetTemplate, setSheetTemplate] = useState<string>('SHEET_4X6_8_PHOTOS');
+  const [photoCopies, setPhotoCopies] = useState<number>(8);
+
+  // Tone adjustments (neutral defaults)
+  const [brightness, setBrightness] = useState(100);
+  const [contrast, setContrast] = useState(100);
+  const [saturation, setSaturation] = useState(100);
+  const [warmth, setWarmth] = useState(0);
+  const [rotation, setRotation] = useState(0);
+
+  // Framing & Background controls
+  const [zoom, setZoom] = useState(100); // % relative to smart face frame
+  const [panX, setPanX] = useState(0); // -50..+50
+  const [panY, setPanY] = useState(0); // -50..+50
+  const [studioBgHex, setStudioBgHex] = useState<string | null>(null);
+  const [showFaceGuide, setShowFaceGuide] = useState<boolean>(true);
+
   const [isExporting, setIsExporting] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
   const [isSentToPrint, setIsSentToPrint] = useState(false);
 
-  // Default sample passport photo (clean canvas generated placeholder)
-  const [photoUrl, setPhotoUrl] = useState<string>('');
+  const [rawPhotoUrl, setRawPhotoUrl] = useState<string>('');
+  const [tilePreviewUrl, setTilePreviewUrl] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
 
-  // Initialize a default sample face on first load
+  // Initialize crisp placeholder portrait on first load
   useEffect(() => {
     const canvas = document.createElement('canvas');
     canvas.width = 413;
     canvas.height = 531;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      // Solid clean background (light blue/white standard passport background)
       ctx.fillStyle = '#E0F2FE';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // Simple silhouette placeholder
       ctx.fillStyle = '#94A3B8';
-      // Head
       ctx.beginPath();
-      ctx.arc(206, 210, 80, 0, Math.PI * 2);
+      ctx.arc(206, 200, 76, 0, Math.PI * 2);
       ctx.fill();
 
-      // Shoulders
       ctx.beginPath();
-      ctx.ellipse(206, 440, 150, 120, 0, 0, Math.PI);
+      ctx.ellipse(206, 445, 145, 130, 0, Math.PI, Math.PI * 2);
       ctx.fill();
 
-      // Text label
       ctx.fillStyle = '#475569';
-      ctx.font = 'bold 20px sans-serif';
+      ctx.font = 'bold 18px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('PASSPORT PHOTO', 206, 220);
+      ctx.fillText('UPLOAD PHOTO', 206, 330);
+      ctx.font = '13px sans-serif';
+      ctx.fillText('35×45 mm • 300 DPI', 206, 355);
 
-      setPhotoUrl(canvas.toDataURL('image/png'));
+      setRawPhotoUrl(canvas.toDataURL('image/png'));
     }
   }, []);
 
+  const activePreset = STUDIO_PRESETS[selectedPreset] || STUDIO_PRESETS.INDIAN_PASSPORT;
+
+  // Compute physical millimeter sheet layout so cells NEVER distort or overflow!
+  const sheetLayout = useMemo(() => {
+    const is4x6 = sheetTemplate === 'SHEET_4X6_8_PHOTOS' || sheetTemplate === 'SHEET_4X6_SINGLE';
+    const baseW = is4x6 ? 101.6 : 210;
+    const baseH = is4x6 ? 152.4 : 297;
+
+    if (sheetTemplate === 'SHEET_4X6_SINGLE' || activePreset.id === 'PHOTO_4X6') {
+      const sheetWmm = is4x6 ? 101.6 : 210;
+      const sheetHmm = is4x6 ? 152.4 : 297;
+      const cols = is4x6 ? 1 : Math.max(1, Math.floor(sheetWmm / activePreset.widthMm));
+      const rows = is4x6 ? 1 : Math.max(1, Math.floor(sheetHmm / activePreset.heightMm));
+      const maxCap = cols * rows;
+      return {
+        sheetWmm,
+        sheetHmm,
+        cols,
+        rows,
+        maxCap,
+        count: Math.min(photoCopies, maxCap),
+        orientation: 'portrait' as const,
+      };
+    }
+
+    // Evaluate both Portrait and Landscape visual preview orientation so every tile stays UPRIGHT in exact mm proportions!
+    const evalOri = (wMm: number, hMm: number, ori: 'portrait' | 'landscape') => {
+      const cols = Math.max(1, Math.floor((wMm + 0.5) / activePreset.widthMm));
+      const rows = Math.max(1, Math.floor((hMm + 0.5) / activePreset.heightMm));
+      return { wMm, hMm, cols, rows, cap: cols * rows, ori };
+    };
+
+    const port = evalOri(baseW, baseH, 'portrait');
+    const land = evalOri(baseH, baseW, 'landscape');
+
+    // On 4x6 sheet for 35x45mm (8 photos) or PAN (25x35mm), Landscape 6x4 displays 4x2 upright tiles cleanly!
+    const pickLand =
+      sheetTemplate === 'SHEET_4X6_8_PHOTOS' && activePreset.widthMm < activePreset.heightMm
+        ? land.cap >= port.cap
+        : land.cap > port.cap;
+    const chosen = pickLand ? land : port;
+
+    // Respect template ceiling cleanly (8, 16, or 32) without ever shrinking photo size
+    const templateCeiling =
+      sheetTemplate === 'SHEET_4X6_8_PHOTOS' ? 8 : sheetTemplate === 'SHEET_A4_16_PHOTOS' ? 16 : 32;
+    const maxCap = Math.min(templateCeiling, chosen.cap);
+    const activeCount = Math.max(1, Math.min(photoCopies, maxCap));
+
+    // Tight grid columns & rows matching desired photo count
+    const usedCols =
+      sheetTemplate === 'SHEET_A4_16_PHOTOS' && chosen.cols >= 4 && activeCount <= 16
+        ? 4
+        : sheetTemplate === 'SHEET_4X6_8_PHOTOS' && chosen.cols >= 4 && activeCount <= 8
+        ? 4
+        : chosen.cols;
+    const usedRows = Math.max(1, Math.ceil(activeCount / usedCols));
+
+    return {
+      sheetWmm: chosen.wMm,
+      sheetHmm: chosen.hMm,
+      cols: usedCols,
+      rows: Math.max(usedRows, Math.min(chosen.rows, Math.ceil(maxCap / usedCols))),
+      maxCap,
+      count: activeCount,
+      orientation: chosen.ori,
+    };
+  }, [activePreset, sheetTemplate, photoCopies]);
+
+  // Keep photoCopies clamped cleanly to physical capacity whenever preset or sheet changes
+  useEffect(() => {
+    setPhotoCopies((prev) => {
+      if (prev > sheetLayout.maxCap || prev < 1) return sheetLayout.maxCap;
+      return prev;
+    });
+  }, [sheetLayout.maxCap]);
+
+  // Re-render exact 300 DPI single tile whenever image, preset, framing, filters, or studio background changes
+  useEffect(() => {
+    if (!rawPhotoUrl) return;
+    let cancelled = false;
+
+    const buildTile = async () => {
+      const img = await loadHtmlImage(rawPhotoUrl);
+      if (cancelled) return;
+
+      const tileW = Math.max(120, Math.round(activePreset.widthMm * MM_TO_PX_300DPI));
+      const tileH = Math.max(120, Math.round(activePreset.heightMm * MM_TO_PX_300DPI));
+
+      const tileCanvas = renderCroppedPassportTileCanvas(img, tileW, tileH, {
+        rotationDeg: rotation,
+        brightnessPct: brightness,
+        contrastPct: contrast,
+        saturationPct: saturation,
+        warmth,
+        zoom: zoom / 100,
+        panX,
+        panY,
+        studioBgHex,
+        autoHeadroom: activePreset.id !== 'PHOTO_4X6',
+      });
+
+      if (!cancelled) {
+        setTilePreviewUrl(tileCanvas.toDataURL('image/jpeg', 0.94));
+      }
+    };
+
+    buildTile().catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    rawPhotoUrl,
+    activePreset,
+    rotation,
+    brightness,
+    contrast,
+    saturation,
+    warmth,
+    zoom,
+    panX,
+    panY,
+    studioBgHex,
+  ]);
+
+  const handlePresetChange = (nextPresetId: string) => {
+    setSelectedPreset(nextPresetId);
+    if (nextPresetId === 'PHOTO_4X6') {
+      setSheetTemplate('SHEET_4X6_SINGLE');
+      setPhotoCopies(1);
+    } else if (nextPresetId === 'STAMP_SIZE') {
+      if (sheetTemplate === 'SHEET_4X6_SINGLE') {
+        setSheetTemplate('SHEET_4X6_8_PHOTOS');
+        setPhotoCopies(8);
+      }
+    } else {
+      if (sheetTemplate === 'SHEET_4X6_SINGLE') {
+        setSheetTemplate('SHEET_4X6_8_PHOTOS');
+        setPhotoCopies(nextPresetId === 'US_VISA' ? 6 : 8);
+      } else if (sheetTemplate === 'SHEET_4X6_8_PHOTOS') {
+        setPhotoCopies(nextPresetId === 'US_VISA' ? 6 : 8);
+      }
+    }
+  };
+
+  const handleSheetChange = (nextSheetId: string) => {
+    setSheetTemplate(nextSheetId);
+    if (nextSheetId === 'SHEET_4X6_SINGLE') setPhotoCopies(1);
+    if (nextSheetId === 'SHEET_4X6_8_PHOTOS') setPhotoCopies(selectedPreset === 'US_VISA' ? 6 : 8);
+    if (nextSheetId === 'SHEET_A4_16_PHOTOS') setPhotoCopies(16);
+    if (nextSheetId === 'SHEET_A4_32_PHOTOS') setPhotoCopies(32);
+  };
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        if (event.target?.result) {
-          setPhotoUrl(event.target.result as string);
-        }
-      };
-      reader.readAsDataURL(file);
-    }
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      if (event.target?.result) {
+        setRawPhotoUrl(event.target.result as string);
+        setZoom(100);
+        setPanX(0);
+        setPanY(0);
+        setRotation(0);
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const resetAdjustments = () => {
@@ -77,78 +310,130 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
     setSaturation(100);
     setWarmth(0);
     setRotation(0);
+    setZoom(100);
+    setPanX(0);
+    setPanY(0);
+    setStudioBgHex(null);
   };
 
-  const rotateImage = () => {
-    setRotation((prev) => (prev + 90) % 360);
+  const generatePrintReadyPdfBase64 = async (): Promise<string | null> => {
+    if (!tilePreviewUrl) return null;
+    const res = await fetch('/api/v1/studio/photo/render-sheet', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        presetId: selectedPreset,
+        sheetTemplateId: sheetTemplate,
+        copies: sheetLayout.count,
+        addCutGuides: true,
+        imageBase64: tilePreviewUrl,
+      }),
+    });
+    const data = await res.json();
+    if (data.success && data.data?.pdfBase64) {
+      return data.data.pdfBase64 as string;
+    }
+    return null;
   };
 
-  // Live CSS Filter string
-  const filterStyle = {
-    filter: `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturation}%) sepia(${
-      warmth > 0 ? warmth : 0
-    }%) hue-rotate(${warmth < 0 ? warmth * 2 : 0}deg)`,
-    transform: `rotate(${rotation}deg)`,
-    transition: 'filter 0.15s ease, transform 0.2s ease',
-  };
-
-  // Render High-DPI PDF Download
   const handleDownloadPdf = async () => {
-    if (!photoUrl) return;
+    if (!tilePreviewUrl) return;
     setIsExporting(true);
-
     try {
-      // Create offscreen canvas to apply filters before exporting
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.src = photoUrl;
-      await new Promise((resolve) => {
-        img.onload = resolve;
-      });
-
-      const offCanvas = document.createElement('canvas');
-      offCanvas.width = img.width || 413;
-      offCanvas.height = img.height || 531;
-      const ctx = offCanvas.getContext('2d');
-
-      if (ctx) {
-        ctx.filter = `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturation}%)`;
-        ctx.drawImage(img, 0, 0, offCanvas.width, offCanvas.height);
-      }
-
-      const processedBase64 = offCanvas.toDataURL('image/png');
-
-      const res = await fetch('/api/v1/studio/photo/render-sheet', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          presetId: selectedPreset,
-          sheetTemplateId: sheetTemplate,
-          copies: photoCopies,
-          addCutGuides: true,
-          imageBase64: processedBase64,
-        }),
-      });
-
-      const data = await res.json();
-      if (data.success && data.data.pdfBase64) {
-        // Trigger browser download
-        const byteCharacters = atob(data.data.pdfBase64);
+      const pdfBase64 = await generatePrintReadyPdfBase64();
+      if (pdfBase64) {
+        const byteCharacters = atob(pdfBase64);
         const byteNumbers = new Array(byteCharacters.length);
         for (let i = 0; i < byteCharacters.length; i++) {
           byteNumbers[i] = byteCharacters.charCodeAt(i);
         }
-        const byteArray = new Uint8Array(byteNumbers);
-        const blob = new Blob([byteArray], { type: 'application/pdf' });
+        const blob = new Blob([new Uint8Array(byteNumbers)], { type: 'application/pdf' });
         const link = document.createElement('a');
         link.href = URL.createObjectURL(blob);
-        link.download = `Photo_Sheet_${selectedPreset}_${Date.now()}.pdf`;
+        link.download = `Photo_Sheet_${selectedPreset}_${sheetLayout.count}x_${Date.now()}.pdf`;
         link.click();
+      } else {
+        alert('Failed to generate print-ready PDF');
       }
-    } catch (err) {
+    } catch {
       alert('Failed to generate print-ready PDF');
     } finally {
       setIsExporting(false);
+    }
+  };
+
+  // Real physical 300 DPI sheet direct-print pipeline (opens browser/PrintAgent native print)
+  const handlePrintDirect = async () => {
+    if (!tilePreviewUrl) return;
+    setIsPrinting(true);
+    try {
+      const tileImg = await loadHtmlImage(tilePreviewUrl);
+      const sheetWpx = Math.round(sheetLayout.sheetWmm * MM_TO_PX_300DPI);
+      const sheetHpx = Math.round(sheetLayout.sheetHmm * MM_TO_PX_300DPI);
+      const tileWpx = Math.round(activePreset.widthMm * MM_TO_PX_300DPI);
+      const tileHpx = Math.round(activePreset.heightMm * MM_TO_PX_300DPI);
+
+      const sheetCanvas = document.createElement('canvas');
+      sheetCanvas.width = sheetWpx;
+      sheetCanvas.height = sheetHpx;
+      const ctx = sheetCanvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, sheetWpx, sheetHpx);
+
+      const freeW = Math.max(0, sheetWpx - sheetLayout.cols * tileWpx);
+      const freeH = Math.max(0, sheetHpx - sheetLayout.rows * tileHpx);
+      const gapX = freeW / (sheetLayout.cols + 1);
+      const gapY = freeH / (sheetLayout.rows + 1);
+
+      let placed = 0;
+      for (let r = 0; r < sheetLayout.rows; r++) {
+        for (let c = 0; c < sheetLayout.cols; c++) {
+          if (placed >= sheetLayout.count) break;
+          const x = Math.round(gapX + c * (tileWpx + gapX));
+          const y = Math.round(gapY + r * (tileHpx + gapY));
+          ctx.drawImage(tileImg, x, y, tileWpx, tileHpx);
+          ctx.strokeStyle = '#94A3B8';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([8, 8]);
+          ctx.strokeRect(x, y, tileWpx, tileHpx);
+          placed++;
+        }
+      }
+
+      const rawBlob: Blob | null = await new Promise((resolve) =>
+        sheetCanvas.toBlob(resolve, 'image/jpeg', 0.96)
+      );
+      if (!rawBlob) return;
+      const dpiBlob = await stampJpeg300Dpi(rawBlob);
+      const sheetImgUrl = URL.createObjectURL(dpiBlob);
+
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '1px';
+      iframe.style.height = '1px';
+      iframe.style.border = '0';
+      document.body.appendChild(iframe);
+
+      const doc = iframe.contentDocument || iframe.contentWindow?.document;
+      if (doc && iframe.contentWindow) {
+        doc.open();
+        doc.write(`<!doctype html><html><head><style>@page{size:${sheetLayout.sheetWmm}mm ${sheetLayout.sheetHmm}mm;margin:0}body{margin:0;padding:0;background:#fff;display:flex;align-items:center;justify-content:center}img{width:${sheetLayout.sheetWmm}mm;height:${sheetLayout.sheetHmm}mm;display:block;object-fit:contain}</style></head><body><img src="${sheetImgUrl}" onload="setTimeout(function(){window.focus();window.print();},150)"/></body></html>`);
+        doc.close();
+        setIsSentToPrint(true);
+        setTimeout(() => {
+          setIsSentToPrint(false);
+          try {
+            URL.revokeObjectURL(sheetImgUrl);
+            document.body.removeChild(iframe);
+          } catch {}
+        }, 4000);
+      }
+    } finally {
+      setIsPrinting(false);
     }
   };
 
@@ -167,8 +452,8 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
           </h1>
           <p className="text-xs sm:text-sm text-blue-100 mt-1">
             {lang === 'hi'
-              ? '4x6 या A4 शीट पर 8, 16 या 32 फोटो 15 सेकंड में ऑटोमैटिक सेट करें — 300 DPI प्रिंट रेडी'
-              : 'Auto-pack 8, 16, or 32 photos on 4x6 or A4 sheets with cutting guides in 15 seconds'}
+              ? 'बिल्कुल सटीक 35×45 mm या 2×2 इंच साइज में बिना सिर कटे 300 DPI प्रिंट शीट तैयार करें'
+              : 'Exact 35×45mm / 2×2" framing with automatic headroom protection & 300 DPI sheet packing'}
           </p>
         </div>
 
@@ -190,10 +475,10 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
         </div>
       </div>
 
-      {/* Main Studio Grid: Editor, Preview & Sheet Packer */}
+      {/* Main Studio Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        {/* Left: Controls & Adjustments (1 Col) */}
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-6">
+        {/* Left: Controls & Live Single Photo Framing */}
+        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-5">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <h2 className="font-bold text-slate-800 flex items-center space-x-2 text-sm sm:text-base">
               <Sliders className="w-4 h-4 text-blue-600" />
@@ -215,15 +500,14 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
             </label>
             <select
               value={selectedPreset}
-              onChange={(e) => setSelectedPreset(e.target.value)}
+              onChange={(e) => handlePresetChange(e.target.value)}
               className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-xs font-semibold"
             >
-              <option value="INDIAN_PASSPORT">
-                🇮🇳 Indian Passport / PAN Card (35x45mm)
-              </option>
-              <option value="US_VISA">🇺🇸 US / Schengen Visa (2x2 inch / 51x51mm)</option>
-              <option value="STAMP_SIZE">📮 Stamp Size Photo (20x25mm)</option>
-              <option value="PHOTO_4X6">🖼️ 4x6 Full Postcard Photo</option>
+              {Object.values(STUDIO_PRESETS).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {lang === 'hi' ? p.labelHi : p.labelEn}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -234,28 +518,116 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
             </label>
             <select
               value={sheetTemplate}
-              onChange={(e) => {
-                setSheetTemplate(e.target.value);
-                if (e.target.value === 'SHEET_4X6_8_PHOTOS') setPhotoCopies(8);
-                if (e.target.value === 'SHEET_A4_16_PHOTOS') setPhotoCopies(16);
-                if (e.target.value === 'SHEET_A4_32_PHOTOS') setPhotoCopies(32);
-              }}
+              onChange={(e) => handleSheetChange(e.target.value)}
               className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-xs font-semibold"
             >
               <option value="SHEET_4X6_8_PHOTOS">
-                4x6 Photo Paper — 8 Photos (2x4 Grid)
+                4×6 Photo Paper — Auto Pack ({selectedPreset === 'US_VISA' ? '6 Photos 2×3' : '8 Photos'})
               </option>
-              <option value="SHEET_A4_16_PHOTOS">
-                A4 Photo Paper — 16 Photos (4x4 Grid)
-              </option>
-              <option value="SHEET_A4_32_PHOTOS">
-                A4 Photo Paper — 32 Stamp Photos (8x4 Grid)
-              </option>
+              <option value="SHEET_4X6_SINGLE">4×6 Photo Paper — 1 Full Photo</option>
+              <option value="SHEET_A4_16_PHOTOS">A4 Photo Paper — 16 Photos (4×4 Grid)</option>
+              <option value="SHEET_A4_32_PHOTOS">A4 Photo Paper — 32 Stamp Photos (4×8 Grid)</option>
             </select>
           </div>
 
+          {/* Interactive Single Photo Framing Preview + ICAO Headroom Guide */}
+          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                <Move className="w-3.5 h-3.5 text-indigo-600" />
+                <span>{lang === 'hi' ? 'चेहरा व साइज सेटिंग (Head Framing)' : 'Face Framing & Crop'}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowFaceGuide((v) => !v)}
+                className={`text-[10px] font-bold px-2 py-0.5 rounded flex items-center gap-1 border ${
+                  showFaceGuide
+                    ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                    : 'bg-white text-slate-500 border-slate-200'
+                }`}
+              >
+                <Eye className="w-3 h-3" />
+                <span>{showFaceGuide ? 'Guide On' : 'Guide Off'}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-4">
+              <div
+                className="relative w-24 shrink-0 bg-white border border-slate-300 rounded-lg overflow-hidden shadow-sm mx-auto"
+                style={{ aspectRatio: `${activePreset.widthMm} / ${activePreset.heightMm}` }}
+              >
+                {tilePreviewUrl && (
+                  <img src={tilePreviewUrl} alt="Single passport crop" className="w-full h-full object-cover" />
+                )}
+                {showFaceGuide && activePreset.id !== 'PHOTO_4X6' && (
+                  <svg viewBox="0 0 100 128" className="absolute inset-0 w-full h-full pointer-events-none">
+                    <line x1="0" y1="11" x2="100" y2="11" stroke="#22C55E" strokeWidth="1.2" strokeDasharray="3,2" />
+                    <ellipse
+                      cx="50"
+                      cy="54"
+                      rx="28"
+                      ry="36"
+                      fill="none"
+                      stroke="#3B82F6"
+                      strokeWidth="1.3"
+                      strokeDasharray="4,3"
+                    />
+                  </svg>
+                )}
+              </div>
+
+              <div className="flex-1 space-y-2 text-[11px]">
+                <div>
+                  <div className="flex justify-between font-semibold text-slate-600">
+                    <span className="flex items-center gap-1">
+                      <ZoomIn className="w-3 h-3" />
+                      {lang === 'hi' ? 'ज़ूम' : 'Zoom'}
+                    </span>
+                    <span>{zoom}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="85"
+                    max="200"
+                    value={zoom}
+                    onChange={(e) => setZoom(Number(e.target.value))}
+                    className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between font-semibold text-slate-600">
+                    <span>{lang === 'hi' ? 'ऊपर / नीचे' : 'Up / Down'}</span>
+                    <span>{panY > 0 ? `+${panY}` : panY}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="-50"
+                    max="50"
+                    value={panY}
+                    onChange={(e) => setPanY(Number(e.target.value))}
+                    className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between font-semibold text-slate-600">
+                    <span>{lang === 'hi' ? 'बाएं / दाएं' : 'Left / Right'}</span>
+                    <span>{panX > 0 ? `+${panX}` : panX}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="-50"
+                    max="50"
+                    value={panX}
+                    onChange={(e) => setPanX(Number(e.target.value))}
+                    className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
           {/* Sliders */}
-          <div className="space-y-4 pt-2">
+          <div className="space-y-3">
             <div>
               <div className="flex justify-between text-xs font-semibold text-slate-600 mb-1">
                 <span>{lang === 'hi' ? 'ब्राइटनेस (Brightness)' : 'Brightness'}</span>
@@ -263,7 +635,7 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
               </div>
               <input
                 type="range"
-                min="50"
+                min="60"
                 max="150"
                 value={brightness}
                 onChange={(e) => setBrightness(Number(e.target.value))}
@@ -278,7 +650,7 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
               </div>
               <input
                 type="range"
-                min="50"
+                min="60"
                 max="150"
                 value={contrast}
                 onChange={(e) => setContrast(Number(e.target.value))}
@@ -293,8 +665,8 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
               </div>
               <input
                 type="range"
-                min="0"
-                max="200"
+                min="50"
+                max="160"
                 value={saturation}
                 onChange={(e) => setSaturation(Number(e.target.value))}
                 className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer"
@@ -317,9 +689,9 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
             </div>
           </div>
 
-          <div className="flex space-x-2 pt-2">
+          <div className="flex space-x-2">
             <button
-              onClick={rotateImage}
+              onClick={() => setRotation((prev) => (prev + 90) % 360)}
               className="flex-1 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 transition"
             >
               <RotateCw className="w-3.5 h-3.5" />
@@ -327,9 +699,10 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
             </button>
             <button
               onClick={() => {
-                setBrightness(115);
-                setContrast(110);
-                setSaturation(105);
+                setBrightness(110);
+                setContrast(108);
+                setSaturation(104);
+                setWarmth(0);
               }}
               className="flex-1 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 transition"
             >
@@ -338,106 +711,94 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
             </button>
           </div>
 
-          {/* Smart Studio Background Selector */}
+          {/* Real Studio Background Replacement Selector */}
           <div className="pt-3 border-t border-slate-100">
             <span className="text-xs font-bold text-slate-700 block mb-2">
-              {lang === 'hi' ? 'स्टूडियो बैकग्राउंड (Passport / Visa)' : 'Studio Background (Passport / Visa)'}
+              {lang === 'hi'
+                ? 'स्टूडियो बैकग्राउंड बदलें (Auto Remove BG)'
+                : 'Studio Background (Auto Replace)'}
             </span>
-            <div className="grid grid-cols-4 gap-2">
-              {[
-                { name: 'Pure White', color: '#FFFFFF', border: 'border-slate-300' },
-                { name: 'Sky Blue', color: '#E0F2FE', border: 'border-sky-300' },
-                { name: 'Govt Blue', color: '#2563EB', border: 'border-blue-600' },
-                { name: 'Light Gray', color: '#E2E8F0', border: 'border-slate-400' },
-              ].map((bg, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => {
-                    const canvas = document.createElement('canvas');
-                    canvas.width = 413;
-                    canvas.height = 531;
-                    const ctx = canvas.getContext('2d');
-                    if (ctx) {
-                      ctx.fillStyle = bg.color;
-                      ctx.fillRect(0, 0, canvas.width, canvas.height);
-                      ctx.fillStyle = bg.color === '#2563EB' ? '#CBD5E1' : '#64748B';
-                      ctx.beginPath();
-                      ctx.arc(206, 210, 80, 0, Math.PI * 2);
-                      ctx.fill();
-                      ctx.beginPath();
-                      ctx.ellipse(206, 440, 150, 120, 0, 0, Math.PI);
-                      ctx.fill();
-                      setPhotoUrl(canvas.toDataURL('image/png'));
-                    }
-                  }}
-                  className={`flex flex-col items-center p-1.5 rounded-lg border text-[10px] font-semibold transition hover:scale-105 bg-slate-50 ${bg.border}`}
-                >
-                  <span className="w-5 h-5 rounded-full shadow-inner block mb-1 border border-black/10" style={{ backgroundColor: bg.color }} />
-                  <span>{bg.name}</span>
-                </button>
-              ))}
+            <div className="grid grid-cols-5 gap-1.5">
+              {STUDIO_BG_OPTIONS.map((bg) => {
+                const isActive = studioBgHex === bg.color;
+                return (
+                  <button
+                    key={bg.id}
+                    type="button"
+                    onClick={() => setStudioBgHex(bg.color)}
+                    className={`flex flex-col items-center p-1.5 rounded-lg border text-[10px] font-semibold transition ${
+                      isActive
+                        ? 'border-blue-600 bg-blue-50 ring-2 ring-blue-500 text-blue-900'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
+                    }`}
+                  >
+                    <span className={`w-5 h-5 rounded-full shadow-inner block mb-1 border ${bg.swatchClass}`} />
+                    <span className="truncate w-full text-center">{bg.name}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
 
-        {/* Middle & Right: Live Sheet Packing Visualizer (2 Cols) */}
+        {/* Right: Physical-Proportion Live Sheet Layout Preview */}
         <div className="lg:col-span-2 bg-slate-900 rounded-2xl p-6 text-white shadow-xl flex flex-col justify-between space-y-6">
           <div className="flex items-center justify-between border-b border-slate-800 pb-4">
             <div>
               <h2 className="text-base sm:text-lg font-bold flex items-center space-x-2">
                 <Grid className="w-5 h-5 text-blue-400" />
-                <span>
-                  {lang === 'hi' ? 'शीट पैकिंग पूर्वावलोकन' : 'Print Sheet Layout Preview'}
-                </span>
+                <span>{lang === 'hi' ? 'शीट पैकिंग पूर्वावलोकन' : 'Print Sheet Layout Preview'}</span>
               </h2>
               <span className="text-xs text-slate-400">
-                {sheetTemplate === 'SHEET_4X6_8_PHOTOS'
-                  ? '4x6 Inch Photo Paper • 8 Photos (2x4 Grid) with Cut Guides'
-                  : 'A4 Photo Paper • 16 Photos (4x4 Grid) with Cut Guides'}
+                {sheetLayout.sheetWmm.toFixed(0)}×{sheetLayout.sheetHmm.toFixed(0)} mm Sheet •{' '}
+                {sheetLayout.count} Photos ({sheetLayout.cols}×{sheetLayout.rows} Grid) • Exact{' '}
+                {activePreset.widthMm}×{activePreset.heightMm} mm each
               </span>
             </div>
 
             <div className="flex items-center space-x-2">
               <span className="px-2.5 py-1 rounded-md text-xs font-mono font-bold bg-slate-800 text-blue-400 border border-slate-700">
-                300 DPI High-Res
+                300 DPI Exact Size
               </span>
             </div>
           </div>
 
-          {/* Interactive Sheet Canvas Simulator */}
-          <div className="flex-1 flex items-center justify-center p-4 bg-slate-950/70 rounded-xl border border-slate-800 min-h-[360px]">
-            {/* Sheet Container matching 4x6 aspect ratio */}
+          {/* Interactive Sheet Canvas matching exact physical millimeter ratio */}
+          <div className="flex-1 flex items-center justify-center p-4 bg-slate-950/70 rounded-xl border border-slate-800 min-h-[380px]">
             <div
-              className={`bg-white rounded-lg shadow-2xl p-3 border-2 border-slate-300 relative transition-all duration-300 ${
-                sheetTemplate === 'SHEET_4X6_8_PHOTOS'
-                  ? 'w-[260px] sm:w-[300px] h-[390px] sm:h-[450px]'
-                  : 'w-[300px] sm:w-[350px] h-[420px] sm:h-[490px]'
-              }`}
+              className="bg-white rounded-lg shadow-2xl p-3 border-2 border-slate-300 relative transition-all duration-300 flex items-center justify-center"
+              style={{
+                aspectRatio: `${sheetLayout.sheetWmm} / ${sheetLayout.sheetHmm}`,
+                width: sheetLayout.orientation === 'landscape' ? 'min(100%, 460px)' : 'min(100%, 340px)',
+                maxHeight: '460px',
+              }}
             >
-              {/* Cutting Grid */}
               <div
-                className={`grid w-full h-full gap-2 p-1 ${
-                  sheetTemplate === 'SHEET_4X6_8_PHOTOS'
-                    ? 'grid-cols-2 grid-rows-4'
-                    : 'grid-cols-4 grid-rows-4'
-                }`}
+                className="grid w-full h-full place-items-center"
+                style={{
+                  gridTemplateColumns: `repeat(${sheetLayout.cols}, minmax(0, 1fr))`,
+                  gridTemplateRows: `repeat(${sheetLayout.rows}, minmax(0, 1fr))`,
+                  gap: sheetLayout.count <= 1 ? '0px' : '6px',
+                }}
               >
-                {Array.from({ length: photoCopies }).map((_, idx) => (
+                {Array.from({ length: sheetLayout.count }).map((_, idx) => (
                   <div
                     key={idx}
-                    className="border border-dashed border-slate-300 rounded overflow-hidden flex items-center justify-center bg-slate-100 relative group"
+                    className="border border-dashed border-slate-400/70 overflow-hidden flex items-center justify-center bg-slate-100 relative shadow-sm max-w-full max-h-full"
+                    style={{
+                      aspectRatio: `${activePreset.widthMm} / ${activePreset.heightMm}`,
+                      height: '100%',
+                    }}
                   >
-                    {photoUrl ? (
+                    {tilePreviewUrl ? (
                       <img
-                        src={photoUrl}
+                        src={tilePreviewUrl}
                         alt="passport-thumb"
-                        style={filterStyle}
                         className="w-full h-full object-cover"
                       />
                     ) : (
                       <ImageIcon className="w-6 h-6 text-slate-400" />
                     )}
-                    <div className="absolute inset-0 border border-slate-400/30 pointer-events-none" />
                   </div>
                 ))}
               </div>
@@ -451,7 +812,7 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
                 {lang === 'hi' ? 'अनुमानित शीट लागत' : 'Estimated Sheet Print Cost'}
               </span>
               <span className="text-2xl font-bold text-emerald-400 font-mono">
-                ₹ {sheetTemplate === 'SHEET_4X6_8_PHOTOS' ? '50.00' : '90.00'}
+                ₹ {sheetTemplate.startsWith('SHEET_4X6') ? '50.00' : '90.00'}
               </span>
             </div>
 
@@ -472,15 +833,13 @@ export const PhotoStudioView: React.FC<PhotoStudioViewProps> = ({ lang }) => {
               </button>
 
               <button
-                onClick={() => {
-                  setIsSentToPrint(true);
-                  setTimeout(() => setIsSentToPrint(false), 3000);
-                }}
-                className="px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center space-x-1.5 shadow-lg transition"
-                title="Send directly to shop printer"
+                onClick={handlePrintDirect}
+                disabled={isPrinting}
+                className="px-4 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-700 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center space-x-1.5 shadow-lg transition"
+                title="Print exact-scale sheet directly"
               >
                 {isSentToPrint ? <Check className="w-4 h-4" /> : <Printer className="w-4 h-4" />}
-                <span>{isSentToPrint ? 'Sent!' : 'Print Direct'}</span>
+                <span>{isPrinting ? 'Preparing...' : isSentToPrint ? 'Print Sent!' : 'Print Direct'}</span>
               </button>
             </div>
           </div>
