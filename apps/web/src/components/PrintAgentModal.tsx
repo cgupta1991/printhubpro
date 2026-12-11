@@ -59,11 +59,23 @@ export const PrintAgentModal: React.FC<PrintAgentModalProps> = ({
   const [copiedCode, setCopiedCode] = useState(false);
 
   // Printers in dashboard
-  const [dashBwPrinter, setDashBwPrinter] = useState('Canon imageRUNNER 2006');
-  const [dashColorPrinter, setDashColorPrinter] = useState('Epson EcoTank L8050');
-  const [dashDuplex, setDashDuplex] = useState('Not using this');
-  const [dashA3, setDashA3] = useState('Not using this');
-  const [dashPhoto, setDashPhoto] = useState('Not using this');
+  const [dashBwPrinter, setDashBwPrinter] = useState(
+    () => localStorage.getItem('agent_dash_bw_printer') || 'Canon imageRUNNER 2006'
+  );
+  const [dashColorPrinter, setDashColorPrinter] = useState(
+    () => localStorage.getItem('agent_dash_color_printer') || 'Epson EcoTank L8050'
+  );
+  const [dashDuplex, setDashDuplex] = useState(
+    () => localStorage.getItem('agent_dash_duplex_printer') || 'Not using this'
+  );
+  const [dashA3, setDashA3] = useState(
+    () => localStorage.getItem('agent_dash_a3_printer') || 'Not using this'
+  );
+  const [dashPhoto, setDashPhoto] = useState(
+    () => localStorage.getItem('agent_dash_photo4x6_printer') || 'Not using this'
+  );
+  const [detectedPrinters, setDetectedPrinters] = useState<string[]>([]);
+  const [detectedDefaultPrinter, setDetectedDefaultPrinter] = useState<string>('');
 
   // Real dynamic subscription & quota states from Backend
   const [currentShopName, setCurrentShopName] = useState(shopName);
@@ -156,9 +168,44 @@ export const PrintAgentModal: React.FC<PrintAgentModalProps> = ({
     }
   }, [effectiveShopCode]);
 
+  const probeLocalBridge = useCallback(async (): Promise<{ base: string; printers: string[]; defaultPrinter: string }> => {
+    const candidates = ['http://127.0.0.1:41999', 'http://127.0.0.1:42000', 'http://127.0.0.1:42001', 'http://127.0.0.1:42002'];
+    for (const base of candidates) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 900);
+      try {
+        const res = await fetch(`${base}/health`, { signal: ctrl.signal, cache: 'no-store' });
+        clearTimeout(t);
+        if (!res.ok) continue;
+        const j = await res.json().catch(() => null);
+        if (j?.success) {
+          const names: string[] = Array.isArray(j.printers)
+            ? j.printers.map((p: any) => (typeof p === 'string' ? p : p?.name)).filter(Boolean)
+            : [];
+          const defName = typeof j.defaultPrinter === 'string' ? j.defaultPrinter : '';
+          setDetectedPrinters(names);
+          setDetectedDefaultPrinter(defName);
+          if (names.length > 0) {
+            const preferred =
+              (defName && names.includes(defName) ? defName : '') ||
+              names.find((p) => !/print to pdf|xps document|onenote|^fax\b/i.test(p)) ||
+              names[0];
+            setDashBwPrinter((prev) => (names.includes(prev) ? prev : preferred));
+            setDashColorPrinter((prev) => (names.includes(prev) ? prev : preferred));
+          }
+          return { base, printers: names, defaultPrinter: defName };
+        }
+      } catch {
+        clearTimeout(t);
+      }
+    }
+    return { base: '', printers: [], defaultPrinter: '' };
+  }, []);
+
   useEffect(() => {
     if (!isOpen) return;
     fetchShopData();
+    probeLocalBridge();
     const interval = setInterval(fetchShopData, 3000);
     const onPlanChange = () => fetchShopData();
     window.addEventListener('plan-change', onPlanChange);
@@ -166,7 +213,7 @@ export const PrintAgentModal: React.FC<PrintAgentModalProps> = ({
       clearInterval(interval);
       window.removeEventListener('plan-change', onPlanChange);
     };
-  }, [isOpen, fetchShopData]);
+  }, [isOpen, fetchShopData, probeLocalBridge]);
 
   if (!isOpen) return null;
 
@@ -176,16 +223,41 @@ export const PrintAgentModal: React.FC<PrintAgentModalProps> = ({
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
-  const handleTestPrint = (printerName: string) => {
+  const handleTestPrint = async (printerName: string) => {
     setTestPrintActive(printerName);
     setTestPrintMessage(`Sending test page to "${printerName}"...`);
+    try {
+      const bridge = await probeLocalBridge();
+      if (!bridge.base) {
+        setTestPrintMessage(`⚠️ Windows Print Agent Desktop App is not running on this PC.`);
+        setTimeout(() => {
+          setTestPrintActive(null);
+          setTestPrintMessage(null);
+        }, 4000);
+        return;
+      }
+      const res = await fetch(`${bridge.base}/print`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          printerName,
+          title: `PrintHub Pro Test Slip (${shopCode})`,
+          bodyText: `Shop: ${currentShopName} (${shopCode})\nPrinter: ${printerName}\nStatus: Hardware Spool Verified`,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (data?.success) {
+        setTestPrintMessage(`✓ Test page printed on "${data.printerUsed || printerName}"`);
+      } else {
+        setTestPrintMessage(`✗ Print failed: ${data?.error || 'Printer unavailable'}`);
+      }
+    } catch {
+      setTestPrintMessage(`✗ Failed to reach local Windows Print Bridge.`);
+    }
     setTimeout(() => {
-      setTestPrintMessage(`✓ Test page printed successfully on "${printerName}"`);
-      setTimeout(() => {
-        setTestPrintActive(null);
-        setTestPrintMessage(null);
-      }, 3000);
-    }, 1500);
+      setTestPrintActive(null);
+      setTestPrintMessage(null);
+    }, 4000);
   };
 
   const handleSyncNow = async () => {
@@ -713,12 +785,27 @@ pause
                         <div className="flex items-center space-x-1.5">
                           <select
                             value={dashBwPrinter}
-                            onChange={(e) => setDashBwPrinter(e.target.value)}
+                            onChange={(e) => {
+                              setDashBwPrinter(e.target.value);
+                              localStorage.setItem('agent_dash_bw_printer', e.target.value);
+                            }}
                             className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
                           >
-                            <option value="Canon imageRUNNER 2006">Canon imageRUNNER 2006</option>
-                            <option value="HP LaserJet Pro MFP M128fn">HP LaserJet Pro M128fn</option>
-                            <option value="Brother HL-L2321D">Brother HL-L2321D</option>
+                            {detectedPrinters.map((p) => (
+                              <option key={`mod-bw-${p}`} value={p}>
+                                {p === detectedDefaultPrinter ? `${p} (Default)` : p}
+                              </option>
+                            ))}
+                            {detectedPrinters.length === 0 && (
+                              <>
+                                <option value="Canon imageRUNNER 2006">Canon imageRUNNER 2006</option>
+                                <option value="HP LaserJet Pro MFP M128fn">HP LaserJet Pro M128fn</option>
+                                <option value="Brother HL-L2321D">Brother HL-L2321D</option>
+                              </>
+                            )}
+                            {detectedPrinters.length > 0 && dashBwPrinter && !detectedPrinters.includes(dashBwPrinter) && (
+                              <option value={dashBwPrinter}>{dashBwPrinter}</option>
+                            )}
                           </select>
                           <span className="px-2 py-1 bg-slate-100 rounded text-[10px] font-bold text-slate-600">
                             Normal
@@ -764,12 +851,27 @@ pause
                           <select
                             disabled={!planCapabilities.multiPrinter}
                             value={dashColorPrinter}
-                            onChange={(e) => setDashColorPrinter(e.target.value)}
+                            onChange={(e) => {
+                              setDashColorPrinter(e.target.value);
+                              localStorage.setItem('agent_dash_color_printer', e.target.value);
+                            }}
                             className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                           >
-                            <option value="Epson EcoTank L8050">Epson EcoTank L8050</option>
-                            <option value="HP Smart Tank 580">HP Smart Tank 580</option>
-                            <option value="Canon PIXMA G3010">Canon PIXMA G3010</option>
+                            {detectedPrinters.map((p) => (
+                              <option key={`mod-col-${p}`} value={p}>
+                                {p === detectedDefaultPrinter ? `${p} (Default)` : p}
+                              </option>
+                            ))}
+                            {detectedPrinters.length === 0 && (
+                              <>
+                                <option value="Epson EcoTank L8050">Epson EcoTank L8050</option>
+                                <option value="HP Smart Tank 580">HP Smart Tank 580</option>
+                                <option value="Canon PIXMA G3010">Canon PIXMA G3010</option>
+                              </>
+                            )}
+                            {detectedPrinters.length > 0 && dashColorPrinter && !detectedPrinters.includes(dashColorPrinter) && (
+                              <option value={dashColorPrinter}>{dashColorPrinter}</option>
+                            )}
                           </select>
                           <span className="px-2 py-1 bg-slate-100 rounded text-[10px] font-bold text-slate-600">
                             {planCapabilities.multiPrinter ? 'Normal' : 'Locked'}
@@ -799,12 +901,16 @@ pause
                         </div>
                         <select
                           value={dashDuplex}
-                          onChange={(e) => setDashDuplex(e.target.value)}
-                          className="px-2 py-1 rounded bg-white border border-slate-300 text-[11px] font-semibold text-slate-600"
+                          onChange={(e) => {
+                            setDashDuplex(e.target.value);
+                            localStorage.setItem('agent_dash_duplex_printer', e.target.value);
+                          }}
+                          className="px-2 py-1 rounded bg-white border border-slate-300 text-[11px] font-semibold text-slate-600 max-w-[180px]"
                         >
                           <option value="Not using this">Not using this</option>
-                          <option value="Auto Duplex (Hardware)">Auto Duplex (Hardware)</option>
-                          <option value="Manual Flip Prompt">Manual Flip Prompt</option>
+                          {detectedPrinters.map((p) => (
+                            <option key={`mod-dup-${p}`} value={p}>{p}</option>
+                          ))}
                         </select>
                       </div>
 
@@ -816,11 +922,16 @@ pause
                         </div>
                         <select
                           value={dashA3}
-                          onChange={(e) => setDashA3(e.target.value)}
-                          className="px-2 py-1 rounded bg-white border border-slate-300 text-[11px] font-semibold text-slate-600"
+                          onChange={(e) => {
+                            setDashA3(e.target.value);
+                            localStorage.setItem('agent_dash_a3_printer', e.target.value);
+                          }}
+                          className="px-2 py-1 rounded bg-white border border-slate-300 text-[11px] font-semibold text-slate-600 max-w-[180px]"
                         >
                           <option value="Not using this">Not using this</option>
-                          <option value="Canon iR 2006 Tray 2 (A3)">Canon iR 2006 Tray 2 (A3)</option>
+                          {detectedPrinters.map((p) => (
+                            <option key={`mod-a3-${p}`} value={p}>{p}</option>
+                          ))}
                         </select>
                       </div>
 
@@ -832,11 +943,16 @@ pause
                         </div>
                         <select
                           value={dashPhoto}
-                          onChange={(e) => setDashPhoto(e.target.value)}
-                          className="px-2 py-1 rounded bg-white border border-slate-300 text-[11px] font-semibold text-slate-600"
+                          onChange={(e) => {
+                            setDashPhoto(e.target.value);
+                            localStorage.setItem('agent_dash_photo4x6_printer', e.target.value);
+                          }}
+                          className="px-2 py-1 rounded bg-white border border-slate-300 text-[11px] font-semibold text-slate-600 max-w-[180px]"
                         >
                           <option value="Not using this">Not using this</option>
-                          <option value="Epson L8050 Photo Tray">Epson L8050 Photo Tray</option>
+                          {detectedPrinters.map((p) => (
+                            <option key={`mod-4x6-${p}`} value={p}>{p}</option>
+                          ))}
                         </select>
                       </div>
                     </div>
@@ -847,7 +963,14 @@ pause
                         <span>Printers configured</span>
                       </span>
                       <button
-                        onClick={() => alert('Printer settings saved to local Windows agent config.')}
+                        onClick={() => {
+                          localStorage.setItem('agent_dash_bw_printer', dashBwPrinter);
+                          localStorage.setItem('agent_dash_color_printer', dashColorPrinter);
+                          localStorage.setItem('agent_dash_duplex_printer', dashDuplex);
+                          localStorage.setItem('agent_dash_a3_printer', dashA3);
+                          localStorage.setItem('agent_dash_photo4x6_printer', dashPhoto);
+                          alert('Printer settings saved to local Windows agent config.');
+                        }}
                         className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-bold transition"
                       >
                         Save Settings

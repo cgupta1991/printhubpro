@@ -195,8 +195,91 @@ export const ShopOwnerDashboard: React.FC<ShopOwnerDashboardProps> = ({
     }
   };
 
+  const spoolViaDesktopBridge = async (
+    order: any,
+    items: any[]
+  ): Promise<{ bridgeFound: boolean; printed: boolean; error?: string; printerUsed?: string }> => {
+    const candidates = ['http://127.0.0.1:41999', 'http://127.0.0.1:42000', 'http://127.0.0.1:42001', 'http://127.0.0.1:42002'];
+    let liveBase = '';
+    for (const base of candidates) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 900);
+      try {
+        const res = await fetch(`${base}/health`, { signal: ctrl.signal, cache: 'no-store' });
+        clearTimeout(t);
+        if (res.ok) {
+          const j = await res.json().catch(() => null);
+          if (j?.success) {
+            liveBase = base;
+            break;
+          }
+        }
+      } catch {
+        clearTimeout(t);
+      }
+    }
+
+    if (!liveBase) {
+      return { bridgeFound: false, printed: false };
+    }
+
+    const bwPrinter = localStorage.getItem('agent_dash_bw_printer') || '';
+    const colorPrinter = localStorage.getItem('agent_dash_color_printer') || '';
+    const duplexPrinter = localStorage.getItem('agent_dash_duplex_printer') || '';
+    const a3Printer = localStorage.getItem('agent_dash_a3_printer') || '';
+    const photo4x6Printer = localStorage.getItem('agent_dash_photo4x6_printer') || '';
+
+    const spoolRes = await fetch(`${liveBase}/spool-order`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        orderId: order?.id || '',
+        orderNumber: order?.orderNumber || order?.id || '',
+        customerName: order?.customerName || 'Customer',
+        customerPhone: order?.customerPhone || '',
+        grandTotal: order?.grandTotal || 0,
+        paymentMethod: order?.paymentMethod || 'COUNTER_CASH',
+        bwPrinter,
+        colorPrinter,
+        duplexPrinter,
+        a3Printer,
+        photo4x6Printer,
+        multiPrinter: Boolean(effectiveCaps?.multiPrinter),
+        items: items || [],
+      }),
+    });
+    const spoolJson = await spoolRes.json().catch(() => null);
+    if (!spoolRes.ok || !spoolJson?.success) {
+      return {
+        bridgeFound: true,
+        printed: false,
+        error: spoolJson?.error || `Windows Spooler error (HTTP ${spoolRes.status})`,
+      };
+    }
+    return { bridgeFound: true, printed: true, printerUsed: spoolJson.printerUsed };
+  };
+
   const updateStatus = async (id: string, status: string, paymentStatus?: string) => {
     try {
+      if (status === 'PRINTING') {
+        const matchedOrder = orders.find((o) => o.id === id);
+        if (matchedOrder?.items?.length) {
+          const bridgeRes = await spoolViaDesktopBridge(matchedOrder, matchedOrder.items);
+          if (bridgeRes.bridgeFound && !bridgeRes.printed) {
+            alert(`प्रिंट फेल हुआ (Print Failed): ${bridgeRes.error || 'Printer unavailable'}`);
+            return;
+          }
+          if (!bridgeRes.bridgeFound) {
+            const proceedOnlyStatus = confirm(
+              'इस PC पर PrintHub Pro Desktop App (Windows Spooler) चालू नहीं है।\n\n' +
+                'OK दबाएं: केवल ऑर्डर स्टेटस PRINTING अपडेट करें (यदि दूसरा PC प्रिंट कर रहा है)\n' +
+                'Cancel दबाएं: पहले Desktop App खोलें और फिर Print दबाएं'
+            );
+            if (!proceedOnlyStatus) return;
+          }
+        }
+      }
+
       const res = await fetch(`/api/v1/orders/${id}/status`, {
         method: 'PATCH',
         headers: {
@@ -216,6 +299,23 @@ export const ShopOwnerDashboard: React.FC<ShopOwnerDashboardProps> = ({
 
   const dispatchToPrinter = async (orderItemId: string) => {
     try {
+      const parentOrder = orders.find((o) => o.items?.some((it: any) => it.id === orderItemId));
+      const matchedItem = parentOrder?.items?.find((it: any) => it.id === orderItemId);
+      if (parentOrder && matchedItem) {
+        const bridgeRes = await spoolViaDesktopBridge(parentOrder, [matchedItem]);
+        if (bridgeRes.bridgeFound && !bridgeRes.printed) {
+          alert(`प्रिंट फेल हुआ (Print Failed): ${bridgeRes.error || 'Printer unavailable'}`);
+          return;
+        }
+        if (!bridgeRes.bridgeFound) {
+          const proceedOnlyStatus = confirm(
+            'इस PC पर PrintHub Pro Desktop App (Windows Spooler) चालू नहीं है।\n\n' +
+              'केवल क्लाउड प्रिंट जॉब डिस्पैच करना चाहते हैं?'
+          );
+          if (!proceedOnlyStatus) return;
+        }
+      }
+
       const res = await fetch(`/api/v1/orders/items/${orderItemId}/print`, {
         method: 'POST',
         headers: {

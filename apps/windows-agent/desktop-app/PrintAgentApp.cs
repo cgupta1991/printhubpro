@@ -155,30 +155,206 @@ namespace AutoPrintAgent
             catch { }
         }
 
+        [DllImport("winspool.drv", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern bool EnumPrinters(uint Flags, string Name, uint Level, IntPtr pPrinterEnum, uint cbBuf, ref uint pcbNeeded, ref uint pcReturned);
+
+        [DllImport("winspool.drv", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern bool GetDefaultPrinter(StringBuilder pszBuffer, ref int pcchBuffer);
+
+        private const uint PRINTER_ENUM_LOCAL = 0x00000002;
+        private const uint PRINTER_ENUM_CONNECTIONS = 0x00000004;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct PRINTER_INFO_4
+        {
+            public string pPrinterName;
+            public string pServerName;
+            public uint Attributes;
+        }
+
+        public static bool IsVirtualPrinterName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return true;
+            string n = name.ToLowerInvariant();
+            return n.Contains("print to pdf")
+                || n.Contains("xps document")
+                || n == "fax"
+                || n.StartsWith("fax ")
+                || n.Contains("onenote")
+                || n.Contains("send to onenote");
+        }
+
         public static List<string> GetInstalledPrinters()
         {
             List<string> list = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // 1. Win32 EnumPrinters captures local, USB, LAN/WSD, thermal, and per-user shared printers
+            try
+            {
+                uint cbNeeded = 0;
+                uint cReturned = 0;
+                uint flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+                EnumPrinters(flags, null, 4, IntPtr.Zero, 0, ref cbNeeded, ref cReturned);
+                if (cbNeeded > 0)
+                {
+                    IntPtr pBuf = Marshal.AllocHGlobal((int)cbNeeded);
+                    try
+                    {
+                        if (EnumPrinters(flags, null, 4, pBuf, cbNeeded, ref cbNeeded, ref cReturned) && cReturned > 0)
+                        {
+                            int structSize = Marshal.SizeOf(typeof(PRINTER_INFO_4));
+                            for (uint i = 0; i < cReturned; i++)
+                            {
+                                IntPtr rowPtr = new IntPtr(pBuf.ToInt64() + (i * structSize));
+                                PRINTER_INFO_4 info = (PRINTER_INFO_4)Marshal.PtrToStructure(rowPtr, typeof(PRINTER_INFO_4));
+                                if (!string.IsNullOrEmpty(info.pPrinterName))
+                                {
+                                    string clean = info.pPrinterName.Trim();
+                                    if (!string.IsNullOrEmpty(clean) && seen.Add(clean))
+                                    {
+                                        list.Add(clean);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(pBuf);
+                    }
+                }
+            }
+            catch { }
+
+            // 2. Managed System.Drawing.Printing list catches any GDI+ / spooler-aliased queues
             try
             {
                 foreach (string p in PrinterSettings.InstalledPrinters)
                 {
-                    if (!string.IsNullOrEmpty(p)) list.Add(p);
+                    if (!string.IsNullOrEmpty(p))
+                    {
+                        string clean = p.Trim();
+                        if (!string.IsNullOrEmpty(clean) && seen.Add(clean))
+                        {
+                            list.Add(clean);
+                        }
+                    }
                 }
             }
             catch { }
+
+            // 3. Ensure active Windows default printer is included if reported
+            try
+            {
+                string def = GetRawWindowsDefaultPrinter();
+                if (!string.IsNullOrEmpty(def) && seen.Add(def))
+                {
+                    list.Add(def);
+                }
+            }
+            catch { }
+
             return list;
+        }
+
+        private static string GetRawWindowsDefaultPrinter()
+        {
+            try
+            {
+                int pcch = 0;
+                GetDefaultPrinter(null, ref pcch);
+                if (pcch > 0)
+                {
+                    StringBuilder sb = new StringBuilder(pcch + 1);
+                    if (GetDefaultPrinter(sb, ref pcch))
+                    {
+                        string res = sb.ToString().Trim();
+                        if (!string.IsNullOrEmpty(res)) return res;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                PrinterSettings ps = new PrinterSettings();
+                if (!string.IsNullOrEmpty(ps.PrinterName))
+                {
+                    return ps.PrinterName.Trim();
+                }
+            }
+            catch { }
+
+            return "";
         }
 
         public static string GetDefaultPrinter()
         {
-            try
+            List<string> installed = GetInstalledPrinters();
+            string rawDef = GetRawWindowsDefaultPrinter();
+            if (!string.IsNullOrEmpty(rawDef))
             {
-                return new PrinterSettings().PrinterName ?? "";
+                foreach (string p in installed)
+                {
+                    if (string.Equals(p, rawDef, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return p;
+                    }
+                }
+                if (installed.Count == 0) return rawDef;
             }
-            catch { return ""; }
+            foreach (string p in installed)
+            {
+                if (!IsVirtualPrinterName(p)) return p;
+            }
+            return installed.Count > 0 ? installed[0] : rawDef;
+        }
+
+        public static string ResolveInstalledPrinter(string requestedName)
+        {
+            List<string> installed = GetInstalledPrinters();
+            if (installed.Count == 0) return requestedName ?? "";
+
+            string req = (requestedName ?? "").Trim();
+            if (!string.IsNullOrEmpty(req)
+                && !string.Equals(req, "Choose a printer...", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(req, "Not using this", StringComparison.OrdinalIgnoreCase))
+            {
+                // Exact match (case-insensitive)
+                foreach (string p in installed)
+                {
+                    if (string.Equals(p, req, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return p;
+                    }
+                }
+
+                // Normalized partial match (handles "(Copy 1)" or model prefix differences)
+                string cleanReq = req;
+                int parenIdx = cleanReq.IndexOf('(');
+                if (parenIdx > 3) cleanReq = cleanReq.Substring(0, parenIdx).Trim();
+                foreach (string p in installed)
+                {
+                    if (p.IndexOf(req, StringComparison.OrdinalIgnoreCase) >= 0
+                        || req.IndexOf(p, StringComparison.OrdinalIgnoreCase) >= 0
+                        || (!string.IsNullOrEmpty(cleanReq) && p.IndexOf(cleanReq, StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        return p;
+                    }
+                }
+            }
+
+            // Placeholder or missing printer -> fall back cleanly to real Windows default / physical printer
+            return GetDefaultPrinter();
         }
 
         public static string BuildHealthJson(DesktopConfig cfg)
+        {
+            return BuildHealthJson(cfg, BRIDGE_PORT);
+        }
+
+        public static string BuildHealthJson(DesktopConfig cfg, int activeBridgePort)
         {
             List<string> printers = GetInstalledPrinters();
             string defPrinter = GetDefaultPrinter();
@@ -192,7 +368,7 @@ namespace AutoPrintAgent
             payload["shopCode"] = cfg.shopCode;
             payload["apiUrl"] = cfg.apiUrl;
             payload["webUrl"] = cfg.webUrl;
-            payload["bridgePort"] = BRIDGE_PORT;
+            payload["bridgePort"] = activeBridgePort;
             payload["desktopShell"] = "WebView2";
             payload["printerCount"] = printers.Count;
             payload["defaultPrinter"] = defPrinter;
@@ -203,6 +379,7 @@ namespace AutoPrintAgent
                 Dictionary<string, object> it = new Dictionary<string, object>();
                 it["name"] = p;
                 it["isDefault"] = string.Equals(p, defPrinter, StringComparison.OrdinalIgnoreCase);
+                it["isVirtual"] = IsVirtualPrinterName(p);
                 pObjs.Add(it);
             }
             payload["printers"] = pObjs;
@@ -342,6 +519,12 @@ namespace AutoPrintAgent
         private DesktopConfig cfg;
         private NotifyIcon trayIcon;
         private WebView2 webView;
+        private CoreWebView2Environment webViewEnv;
+        private Panel printHostPanel;
+        private WebView2 printWebView;
+        private CoreWebView2 printCore;
+        private readonly ManualResetEvent printEngineReady = new ManualResetEvent(false);
+        private readonly object printLock = new object();
         private TcpListener bridgeListener;
         private Thread bridgeThread;
         private bool isRunning = true;
@@ -479,13 +662,56 @@ namespace AutoPrintAgent
                 if (task.IsFaulted || task.Result == null) return;
                 try
                 {
+                    webViewEnv = task.Result;
                     this.BeginInvoke(new MethodInvoker(delegate
                     {
-                        webView.EnsureCoreWebView2Async(task.Result);
+                        webView.EnsureCoreWebView2Async(webViewEnv);
+                        InitPrintWebViewHost(webViewEnv);
                     }));
                 }
                 catch { }
             });
+        }
+
+        private void InitPrintWebViewHost(CoreWebView2Environment env)
+        {
+            try
+            {
+                if (env == null || printWebView != null) return;
+                printHostPanel = new Panel();
+                printHostPanel.Location = new Point(0, 0);
+                printHostPanel.Size = new Size(1, 1);
+                printHostPanel.TabStop = false;
+
+                printWebView = new WebView2();
+                printWebView.Location = new Point(0, 0);
+                printWebView.Size = new Size(794, 1123);
+                printWebView.TabStop = false;
+                printHostPanel.Controls.Add(printWebView);
+                this.Controls.Add(printHostPanel);
+                printHostPanel.SendToBack();
+
+                printWebView.CoreWebView2InitializationCompleted += delegate(object s, CoreWebView2InitializationCompletedEventArgs ev)
+                {
+                    if (ev.IsSuccess)
+                    {
+                        printCore = printWebView.CoreWebView2;
+                        try
+                        {
+                            printCore.Settings.AreDefaultContextMenusEnabled = false;
+                            printCore.Settings.AreDevToolsEnabled = false;
+                            printCore.Settings.IsStatusBarEnabled = false;
+                        }
+                        catch { }
+                    }
+                    printEngineReady.Set();
+                };
+                printWebView.EnsureCoreWebView2Async(env);
+            }
+            catch
+            {
+                printEngineReady.Set();
+            }
         }
 
         private void HandleWindowAction(string action)
@@ -700,8 +926,8 @@ namespace AutoPrintAgent
                 using (client)
                 using (NetworkStream stream = client.GetStream())
                 {
-                    client.ReceiveTimeout = 10000;
-                    client.SendTimeout = 10000;
+                    client.ReceiveTimeout = 45000;
+                    client.SendTimeout = 45000;
 
                     MemoryStream reqBuf = new MemoryStream();
                     byte[] tmp = new byte[8192];
@@ -774,7 +1000,7 @@ namespace AutoPrintAgent
                     // 2. Native Hardware, Window & Spooler Endpoints
                     if (pathLower == "/health" || pathLower == "/version" || pathLower == "/printers")
                     {
-                        WriteJson(stream, 200, AppStorage.BuildHealthJson(cfg));
+                        WriteJson(stream, 200, AppStorage.BuildHealthJson(cfg, activePort));
                         return;
                     }
                     if (pathLower == "/show" || pathLower.StartsWith("/window/"))
@@ -789,19 +1015,32 @@ namespace AutoPrintAgent
                         JavaScriptSerializer js = new JavaScriptSerializer();
                         string bodyText = Encoding.UTF8.GetString(bodyBytes);
                         Dictionary<string, object> d = string.IsNullOrEmpty(bodyText) ? new Dictionary<string, object>() : js.Deserialize<Dictionary<string, object>>(bodyText);
-                        string printerName = d != null && d.ContainsKey("printerName") && d["printerName"] != null ? d["printerName"].ToString() : AppStorage.GetDefaultPrinter();
+                        string requestedPrinter = d != null && d.ContainsKey("printerName") && d["printerName"] != null ? d["printerName"].ToString() : "";
+                        string printerName = AppStorage.ResolveInstalledPrinter(requestedPrinter);
                         string title = d != null && d.ContainsKey("title") && d["title"] != null ? d["title"].ToString() : "PrintHub Pro Test";
                         string text = d != null && d.ContainsKey("bodyText") && d["bodyText"] != null ? d["bodyText"].ToString() : "";
                         string err;
                         bool ok = SpoolRawTextSlip(printerName, title, text, out err);
-                        WriteJson(stream, ok ? 200 : 400, js.Serialize(new { success = ok, error = err }));
+                        WriteJson(stream, ok ? 200 : 400, js.Serialize(new { success = ok, printerUsed = printerName, error = err }));
                         return;
                     }
                     if (pathLower == "/spool-order" && method == "POST")
                     {
+                        JavaScriptSerializer js = new JavaScriptSerializer();
                         string bodyText = Encoding.UTF8.GetString(bodyBytes);
-                        ThreadPool.QueueUserWorkItem(delegate { SpoolOrderJsonPayload(bodyText); });
-                        WriteJson(stream, 200, "{\"success\":true}");
+                        int printedCount;
+                        int failedCount;
+                        string usedPrinter;
+                        string spoolErr;
+                        bool ok = SpoolOrderJsonPayload(bodyText, out printedCount, out failedCount, out usedPrinter, out spoolErr);
+                        WriteJson(stream, ok ? 200 : 422, js.Serialize(new
+                        {
+                            success = ok,
+                            printedCount = printedCount,
+                            failedCount = failedCount,
+                            printerUsed = usedPrinter,
+                            error = spoolErr
+                        }));
                         return;
                     }
                     if (pathLower == "/update/check")
@@ -928,26 +1167,37 @@ namespace AutoPrintAgent
                 && printerName != "Not using this";
         }
 
-        private void SpoolOrderJsonPayload(string json)
+        private bool SpoolOrderJsonPayload(string json, out int printedCount, out int failedCount, out string usedPrinter, out string errorMsg)
         {
+            printedCount = 0;
+            failedCount = 0;
+            usedPrinter = "";
+            errorMsg = "";
             try
             {
                 JavaScriptSerializer js = new JavaScriptSerializer();
                 Dictionary<string, object> order = js.Deserialize<Dictionary<string, object>>(json);
-                if (order == null) return;
+                if (order == null)
+                {
+                    errorMsg = "Invalid order payload";
+                    return false;
+                }
 
-                string orderNum = order.ContainsKey("orderNumber") && order["orderNumber"] != null ? order["orderNumber"].ToString() : "--";
-                string custName = order.ContainsKey("customerName") && order["customerName"] != null ? order["customerName"].ToString() : "Customer";
-                string bwPrinter = order.ContainsKey("bwPrinter") && order["bwPrinter"] != null ? order["bwPrinter"].ToString() : AppStorage.GetDefaultPrinter();
-                string colorPrinter = order.ContainsKey("colorPrinter") && order["colorPrinter"] != null ? order["colorPrinter"].ToString() : bwPrinter;
+                string bwPrinter = order.ContainsKey("bwPrinter") && order["bwPrinter"] != null ? order["bwPrinter"].ToString() : "";
+                string colorPrinter = order.ContainsKey("colorPrinter") && order["colorPrinter"] != null ? order["colorPrinter"].ToString() : "";
                 string duplexPrinter = order.ContainsKey("duplexPrinter") && order["duplexPrinter"] != null ? order["duplexPrinter"].ToString() : "";
                 string a3Printer = order.ContainsKey("a3Printer") && order["a3Printer"] != null ? order["a3Printer"].ToString() : "";
                 string photo4x6Printer = order.ContainsKey("photo4x6Printer") && order["photo4x6Printer"] != null ? order["photo4x6Printer"].ToString() : "";
-                bool multiPrinter = order.ContainsKey("multiPrinter") && Convert.ToBoolean(order["multiPrinter"]);
+                bool multiPrinter = order.ContainsKey("multiPrinter") && order["multiPrinter"] != null && Convert.ToBoolean(order["multiPrinter"]);
 
                 ArrayList items = order.ContainsKey("items") ? order["items"] as ArrayList : null;
-                if (items == null || items.Count == 0) return;
+                if (items == null || items.Count == 0)
+                {
+                    errorMsg = "Order has no printable files";
+                    return false;
+                }
 
+                List<string> errors = new List<string>();
                 foreach (object itObj in items)
                 {
                     Dictionary<string, object> it = itObj as Dictionary<string, object>;
@@ -959,119 +1209,467 @@ namespace AutoPrintAgent
                     bool isDuplex = it.ContainsKey("isDuplex") && it["isDuplex"] != null && Convert.ToBoolean(it["isDuplex"]);
                     int copies = it.ContainsKey("copies") && it["copies"] != null ? Convert.ToInt32(it["copies"]) : 1;
 
-                    string targetPrinter = null;
+                    string requestedPrinter = "";
                     if (paperSize == "PHOTO_4X6" && IsConfiguredPrinter(photo4x6Printer))
                     {
-                        targetPrinter = photo4x6Printer;
+                        requestedPrinter = photo4x6Printer;
                     }
                     else if (paperSize == "A3" && IsConfiguredPrinter(a3Printer))
                     {
-                        targetPrinter = a3Printer;
+                        requestedPrinter = a3Printer;
                     }
                     else if (isDuplex && IsConfiguredPrinter(duplexPrinter))
                     {
-                        targetPrinter = duplexPrinter;
+                        requestedPrinter = duplexPrinter;
                     }
                     else if (colorMode == "COLOR" && multiPrinter && IsConfiguredPrinter(colorPrinter))
                     {
-                        targetPrinter = colorPrinter;
+                        requestedPrinter = colorPrinter;
                     }
                     else if (IsConfiguredPrinter(bwPrinter))
                     {
-                        targetPrinter = bwPrinter;
+                        requestedPrinter = bwPrinter;
                     }
 
-                    if (!IsConfiguredPrinter(targetPrinter))
-                    {
-                        targetPrinter = AppStorage.GetDefaultPrinter();
-                    }
+                    string targetPrinter = AppStorage.ResolveInstalledPrinter(requestedPrinter);
+                    if (string.IsNullOrEmpty(usedPrinter)) usedPrinter = targetPrinter;
 
-                    bool ok = TryDownloadAndPrintItem(itemId, fileName, targetPrinter, colorMode == "COLOR", copies, paperSize, isDuplex);
-                    if (!ok && targetPrinter.IndexOf("Print to PDF", StringComparison.OrdinalIgnoreCase) < 0)
+                    string itemErr;
+                    bool ok = TryDownloadAndPrintItem(itemId, fileName, targetPrinter, colorMode == "COLOR", copies, paperSize, isDuplex, out itemErr);
+                    if (ok)
                     {
-                        string dummyErr;
-                        SpoolRawTextSlip(targetPrinter, "Order #" + orderNum, "Customer: " + custName + "\nFile: " + fileName + "\nCopies: " + copies + " (" + colorMode + ", " + paperSize + (isDuplex ? ", Duplex" : "") + ")", out dummyErr);
+                        printedCount++;
+                    }
+                    else
+                    {
+                        failedCount++;
+                        errors.Add(fileName + ": " + (string.IsNullOrEmpty(itemErr) ? "Spool failed" : itemErr));
                     }
                 }
+
+                errorMsg = string.Join("; ", errors.ToArray());
+                return printedCount > 0 && failedCount == 0;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                errorMsg = ex.Message;
+                return false;
+            }
         }
 
-        private bool TryDownloadAndPrintItem(string itemId, string fileName, string printerName, bool isColor, int copies, string paperSize, bool isDuplex)
+        private void ScheduleTempFileCleanup(string path, int delayMs)
         {
-            if (string.IsNullOrEmpty(itemId)) return false;
+            if (string.IsNullOrEmpty(path)) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    Thread.Sleep(delayMs);
+                    if (File.Exists(path)) File.Delete(path);
+                }
+                catch { }
+            });
+        }
+
+        private bool TryPrintViaWebView2(string filePath, string printerName, bool isColor, int copies, string paperSize, bool isDuplex, out string errorMsg)
+        {
+            errorMsg = "";
+            if (printCore == null)
+            {
+                printEngineReady.WaitOne(8000);
+            }
+            if (printCore == null || webViewEnv == null)
+            {
+                errorMsg = "WebView2 print engine not ready";
+                return false;
+            }
+
+            lock (printLock)
+            {
+                ManualResetEvent doneEvt = new ManualResetEvent(false);
+                bool success = false;
+                string localErr = "";
+                bool useSimpleSettings = false;
+                string ext = Path.GetExtension(filePath ?? "").ToLowerInvariant();
+                int renderDelayMs = ext == ".pdf" ? 500 : 180;
+
+                try
+                {
+                    this.BeginInvoke(new MethodInvoker(delegate
+                    {
+                        int finished = 0;
+                        System.Windows.Forms.Timer delayTimer = null;
+                        EventHandler<CoreWebView2NavigationCompletedEventArgs> navHandler = null;
+
+                        MethodInvoker cleanupAndSignal = delegate
+                        {
+                            if (navHandler != null)
+                            {
+                                try { printCore.NavigationCompleted -= navHandler; } catch { }
+                                navHandler = null;
+                            }
+                            if (delayTimer != null)
+                            {
+                                try { delayTimer.Stop(); delayTimer.Dispose(); } catch { }
+                                delayTimer = null;
+                            }
+                            try { printCore.Navigate("about:blank"); } catch { }
+                            doneEvt.Set();
+                        };
+
+                        Action<bool> invokePrintAsync = null;
+                        invokePrintAsync = delegate(bool minimal)
+                        {
+                            try
+                            {
+                                CoreWebView2PrintSettings ps = webViewEnv.CreatePrintSettings();
+                                if (!string.IsNullOrEmpty(printerName))
+                                {
+                                    ps.PrinterName = printerName;
+                                }
+                                ps.Copies = Math.Max(1, Math.Min(99, copies));
+
+                                if (!minimal)
+                                {
+                                    ps.ShouldPrintBackgrounds = true;
+                                    ps.ShouldPrintHeaderAndFooter = false;
+                                    ps.ColorMode = isColor ? CoreWebView2PrintColorMode.Color : CoreWebView2PrintColorMode.Grayscale;
+                                    if (isDuplex)
+                                    {
+                                        ps.Duplex = CoreWebView2PrintDuplex.TwoSidedLongEdge;
+                                    }
+                                    if (string.Equals(paperSize, "A3", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        ps.MediaSize = CoreWebView2PrintMediaSize.Custom;
+                                        ps.PageWidth = 11.69;
+                                        ps.PageHeight = 16.54;
+                                    }
+                                    else if (string.Equals(paperSize, "LEGAL", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        ps.MediaSize = CoreWebView2PrintMediaSize.Custom;
+                                        ps.PageWidth = 8.5;
+                                        ps.PageHeight = 14.0;
+                                    }
+                                    else if (string.Equals(paperSize, "PHOTO_4X6", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        ps.MediaSize = CoreWebView2PrintMediaSize.Custom;
+                                        ps.PageWidth = 4.0;
+                                        ps.PageHeight = 6.0;
+                                        ps.MarginTop = 0.05;
+                                        ps.MarginBottom = 0.05;
+                                        ps.MarginLeft = 0.05;
+                                        ps.MarginRight = 0.05;
+                                    }
+                                }
+
+                                printCore.PrintAsync(ps).ContinueWith(delegate(System.Threading.Tasks.Task<CoreWebView2PrintStatus> t)
+                                {
+                                    bool needRetryMinimal = false;
+                                    if (t.IsFaulted)
+                                    {
+                                        localErr = t.Exception != null ? t.Exception.GetBaseException().Message : "PrintAsync faulted";
+                                        if (!minimal) needRetryMinimal = true;
+                                    }
+                                    else
+                                    {
+                                        CoreWebView2PrintStatus st = t.Result;
+                                        if (st == CoreWebView2PrintStatus.Succeeded)
+                                        {
+                                            success = true;
+                                        }
+                                        else if (st == CoreWebView2PrintStatus.OtherError && !minimal)
+                                        {
+                                            needRetryMinimal = true;
+                                        }
+                                        else
+                                        {
+                                            localErr = "Printer error (" + st.ToString() + "): " + printerName;
+                                        }
+                                    }
+
+                                    if (needRetryMinimal && !useSimpleSettings)
+                                    {
+                                        useSimpleSettings = true;
+                                        try
+                                        {
+                                            this.BeginInvoke(new MethodInvoker(delegate { invokePrintAsync(true); }));
+                                            return;
+                                        }
+                                        catch { }
+                                    }
+
+                                    if (Interlocked.Exchange(ref finished, 1) == 0)
+                                    {
+                                        try { this.BeginInvoke(cleanupAndSignal); }
+                                        catch { doneEvt.Set(); }
+                                    }
+                                });
+                            }
+                            catch (Exception ex)
+                            {
+                                localErr = ex.Message;
+                                if (Interlocked.Exchange(ref finished, 1) == 0)
+                                {
+                                    cleanupAndSignal();
+                                }
+                            }
+                        };
+
+                        navHandler = delegate(object sender, CoreWebView2NavigationCompletedEventArgs args)
+                        {
+                            string curSource = "";
+                            try { curSource = printCore.Source ?? ""; } catch { }
+                            if (curSource.StartsWith("about:blank", StringComparison.OrdinalIgnoreCase)) return;
+
+                            if (!args.IsSuccess)
+                            {
+                                localErr = "Failed to load document in print viewer (" + args.WebErrorStatus.ToString() + ")";
+                                if (Interlocked.Exchange(ref finished, 1) == 0) cleanupAndSignal();
+                                return;
+                            }
+
+                            delayTimer = new System.Windows.Forms.Timer();
+                            delayTimer.Interval = renderDelayMs;
+                            delayTimer.Tick += delegate
+                            {
+                                if (delayTimer != null)
+                                {
+                                    delayTimer.Stop();
+                                    delayTimer.Dispose();
+                                    delayTimer = null;
+                                }
+                                invokePrintAsync(false);
+                            };
+                            delayTimer.Start();
+                        };
+
+                        printCore.NavigationCompleted += navHandler;
+                        printCore.Navigate(new Uri(filePath).AbsoluteUri);
+                    }));
+
+                    if (!doneEvt.WaitOne(35000))
+                    {
+                        errorMsg = "Timed out waiting for printer spooler (" + printerName + ")";
+                        return false;
+                    }
+                    errorMsg = localErr;
+                    return success;
+                }
+                catch (Exception ex)
+                {
+                    errorMsg = ex.Message;
+                    return false;
+                }
+            }
+        }
+
+        private bool TryShellPrintDocument(string filePath, string printerName, out string errorMsg)
+        {
+            errorMsg = "";
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo
+                {
+                    FileName = filePath,
+                    Verb = "printto",
+                    Arguments = "\"" + printerName + "\"",
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    UseShellExecute = true
+                };
+                Process pr = Process.Start(psi);
+                if (pr != null) pr.WaitForExit(10000);
+                return true;
+            }
+            catch (Exception exPrintTo)
+            {
+                try
+                {
+                    ProcessStartInfo psiDefault = new ProcessStartInfo
+                    {
+                        FileName = filePath,
+                        Verb = "print",
+                        CreateNoWindow = true,
+                        WindowStyle = ProcessWindowStyle.Hidden,
+                        UseShellExecute = true
+                    };
+                    Process pr2 = Process.Start(psiDefault);
+                    if (pr2 != null) pr2.WaitForExit(10000);
+                    return true;
+                }
+                catch (Exception exPrint)
+                {
+                    errorMsg = exPrint.Message + " (" + exPrintTo.Message + ")";
+                    return false;
+                }
+            }
+        }
+
+        private bool TryDownloadAndPrintItem(string itemId, string fileName, string printerName, bool isColor, int copies, string paperSize, bool isDuplex, out string errorMsg)
+        {
+            errorMsg = "";
+            if (string.IsNullOrEmpty(itemId))
+            {
+                errorMsg = "Missing item ID";
+                return false;
+            }
+            string resolvedPrinter = AppStorage.ResolveInstalledPrinter(printerName);
+            if (string.IsNullOrEmpty(resolvedPrinter))
+            {
+                errorMsg = "No Windows printer installed";
+                return false;
+            }
+
             string ext = Path.GetExtension(fileName ?? "").ToLowerInvariant();
             if (string.IsNullOrEmpty(ext)) ext = ".pdf";
             string tempFile = Path.Combine(Path.GetTempPath(), "PrintHubSpool_" + itemId + "_" + DateTime.UtcNow.Ticks + ext);
+            bool cleanupDelayed = false;
+
             try
             {
                 string dlUrl = (string.IsNullOrEmpty(cfg.apiUrl) ? AppStorage.DEFAULT_API_URL : cfg.apiUrl.TrimEnd('/'))
                     + "/api/v1/public/agent/items/" + Uri.EscapeDataString(itemId) + "/download";
-                using (WebClient wc = new WebClient()) { wc.DownloadFile(dlUrl, tempFile); }
-                if (!File.Exists(tempFile) || new FileInfo(tempFile).Length < 32) return false;
-
-                if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" || ext == ".gif")
+                using (WebClient wc = new WebClient())
                 {
-                    using (Image img = Image.FromFile(tempFile))
-                    using (PrintDocument pd = new PrintDocument())
-                    {
-                        pd.PrinterSettings.PrinterName = printerName;
-                        if (!pd.PrinterSettings.IsValid) return false;
-                        pd.DocumentName = fileName;
-                        pd.PrinterSettings.Copies = (short)Math.Max(1, Math.Min(99, copies));
-                        pd.DefaultPageSettings.Color = isColor;
-                        if (isDuplex && pd.PrinterSettings.CanDuplex)
-                        {
-                            pd.PrinterSettings.Duplex = Duplex.Vertical;
-                        }
-                        if (!string.IsNullOrEmpty(paperSize))
-                        {
-                            foreach (PaperSize ps in pd.PrinterSettings.PaperSizes)
-                            {
-                                string pName = (ps.PaperName ?? "").ToUpperInvariant();
-                                if ((paperSize == "A3" && pName.Contains("A3")) ||
-                                    (paperSize == "PHOTO_4X6" && (pName.Contains("4X6") || pName.Contains("4 X 6") || pName.Contains("10X15"))) ||
-                                    (paperSize == "LEGAL" && pName.Contains("LEGAL")))
-                                {
-                                    pd.DefaultPageSettings.PaperSize = ps;
-                                    break;
-                                }
-                            }
-                        }
-                        pd.PrintPage += delegate(object s, PrintPageEventArgs ev)
-                        {
-                            Rectangle bounds = ev.MarginBounds;
-                            float ratio = Math.Min((float)bounds.Width / img.Width, (float)bounds.Height / img.Height);
-                            ev.Graphics.DrawImage(img, bounds.Left, bounds.Top, (int)(img.Width * ratio), (int)(img.Height * ratio));
-                        };
-                        pd.Print();
-                        return true;
-                    }
+                    wc.DownloadFile(dlUrl, tempFile);
                 }
-                else
+                if (!File.Exists(tempFile) || new FileInfo(tempFile).Length < 16)
+                {
+                    errorMsg = "Downloaded file is empty or missing";
+                    return false;
+                }
+
+                // 1. Raster images via GDI+ PrintDocument (with WebView2 fallback for WEBP or exotic formats)
+                if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" || ext == ".gif" || ext == ".tif" || ext == ".tiff")
                 {
                     try
                     {
-                        ProcessStartInfo psi = new ProcessStartInfo
+                        using (Image img = Image.FromFile(tempFile))
+                        using (PrintDocument pd = new PrintDocument())
                         {
-                            FileName = tempFile,
-                            Verb = "printto",
-                            Arguments = "\"" + printerName + "\"",
-                            CreateNoWindow = true,
-                            WindowStyle = ProcessWindowStyle.Hidden,
-                            UseShellExecute = true
-                        };
-                        Process pr = Process.Start(psi);
-                        if (pr != null) pr.WaitForExit(8000);
+                            pd.PrinterSettings.PrinterName = resolvedPrinter;
+                            if (!pd.PrinterSettings.IsValid)
+                            {
+                                errorMsg = "Printer offline or invalid: " + resolvedPrinter;
+                                return false;
+                            }
+                            pd.DocumentName = fileName;
+                            try { pd.PrinterSettings.Copies = (short)Math.Max(1, Math.Min(99, copies)); } catch { }
+                            try { pd.DefaultPageSettings.Color = isColor; } catch { }
+                            try { pd.DefaultPageSettings.Margins = string.Equals(paperSize, "PHOTO_4X6", StringComparison.OrdinalIgnoreCase) ? new Margins(10, 10, 10, 10) : new Margins(25, 25, 25, 25); } catch { }
+                            try
+                            {
+                                if (isDuplex && pd.PrinterSettings.CanDuplex)
+                                {
+                                    pd.PrinterSettings.Duplex = Duplex.Vertical;
+                                }
+                            }
+                            catch { }
+                            try
+                            {
+                                if (!string.IsNullOrEmpty(paperSize))
+                                {
+                                    foreach (PaperSize ps in pd.PrinterSettings.PaperSizes)
+                                    {
+                                        string pName = (ps.PaperName ?? "").ToUpperInvariant();
+                                        if ((paperSize == "A3" && pName.Contains("A3")) ||
+                                            (paperSize == "PHOTO_4X6" && (pName.Contains("4X6") || pName.Contains("4 X 6") || pName.Contains("10X15"))) ||
+                                            (paperSize == "LEGAL" && pName.Contains("LEGAL")))
+                                        {
+                                            pd.DefaultPageSettings.PaperSize = ps;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            catch { }
+                            try
+                            {
+                                if (img.Width > img.Height)
+                                {
+                                    pd.DefaultPageSettings.Landscape = true;
+                                }
+                            }
+                            catch { }
+
+                            pd.PrintPage += delegate(object s, PrintPageEventArgs ev)
+                            {
+                                Rectangle bounds = ev.MarginBounds;
+                                if (bounds.Width <= 0 || bounds.Height <= 0) bounds = ev.PageBounds;
+                                float ratio = Math.Min((float)bounds.Width / img.Width, (float)bounds.Height / img.Height);
+                                int drawW = Math.Max(1, (int)(img.Width * ratio));
+                                int drawH = Math.Max(1, (int)(img.Height * ratio));
+                                int x = bounds.Left + (bounds.Width - drawW) / 2;
+                                int y = bounds.Top + (bounds.Height - drawH) / 2;
+                                ev.Graphics.DrawImage(img, x, y, drawW, drawH);
+                            };
+                            pd.Print();
+                            return true;
+                        }
+                    }
+                    catch
+                    {
+                        // Fall through to WebView2 print if GDI+ failed (e.g. CMYK JPEG / WEBP disguised as JPG)
+                        return TryPrintViaWebView2(tempFile, resolvedPrinter, isColor, copies, paperSize, isDuplex, out errorMsg);
+                    }
+                }
+
+                // 2. PDF, WebP, TXT, HTML, SVG via embedded Chromium WebView2 Silent Print
+                if (ext == ".pdf" || ext == ".webp" || ext == ".txt" || ext == ".html" || ext == ".htm" || ext == ".svg")
+                {
+                    if (TryPrintViaWebView2(tempFile, resolvedPrinter, isColor, copies, paperSize, isDuplex, out errorMsg))
+                    {
                         return true;
                     }
-                    catch { return false; }
+                    // If WebView2 engine isn't initialized yet, try shell printto/print with delayed temp cleanup
+                    if (printCore == null)
+                    {
+                        string shellErr;
+                        if (TryShellPrintDocument(tempFile, resolvedPrinter, out shellErr))
+                        {
+                            cleanupDelayed = true;
+                            ScheduleTempFileCleanup(tempFile, 25000);
+                            return true;
+                        }
+                        if (!string.IsNullOrEmpty(shellErr)) errorMsg = errorMsg + "; " + shellErr;
+                    }
+                    return false;
                 }
+
+                // 3. Office / external documents (DOCX, XLSX, RTF, etc.) via associated app with delayed cleanup
+                cleanupDelayed = true;
+                bool shellOk = TryShellPrintDocument(tempFile, resolvedPrinter, out errorMsg);
+                ScheduleTempFileCleanup(tempFile, 30000);
+                return shellOk;
             }
-            catch { return false; }
+            catch (WebException wex)
+            {
+                try
+                {
+                    HttpWebResponse hwr = wex.Response as HttpWebResponse;
+                    if (hwr != null)
+                    {
+                        errorMsg = "Download HTTP " + (int)hwr.StatusCode + " (" + hwr.StatusDescription + ")";
+                    }
+                    else
+                    {
+                        errorMsg = wex.Message;
+                    }
+                }
+                catch { errorMsg = wex.Message; }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                errorMsg = ex.Message;
+                return false;
+            }
             finally
             {
-                try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
+                if (!cleanupDelayed)
+                {
+                    try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
+                }
             }
         }
 
@@ -1080,15 +1678,16 @@ namespace AutoPrintAgent
             errorMsg = "";
             try
             {
+                string resolved = AppStorage.ResolveInstalledPrinter(printerName);
                 using (PrintDocument pd = new PrintDocument())
                 {
-                    if (!string.IsNullOrEmpty(printerName) && printerName != "Choose a printer...")
+                    if (!string.IsNullOrEmpty(resolved))
                     {
-                        pd.PrinterSettings.PrinterName = printerName;
+                        pd.PrinterSettings.PrinterName = resolved;
                     }
                     if (!pd.PrinterSettings.IsValid)
                     {
-                        errorMsg = "Printer not found: " + printerName;
+                        errorMsg = "Printer not found: " + (string.IsNullOrEmpty(resolved) ? printerName : resolved);
                         return false;
                     }
                     pd.DocumentName = title;

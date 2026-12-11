@@ -177,6 +177,7 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
   });
   const [desktopBridgeConnected, setDesktopBridgeConnected] = useState(false);
   const [detectedHardwarePrinters, setDetectedHardwarePrinters] = useState<string[]>([]);
+  const [detectedDefaultPrinter, setDetectedDefaultPrinter] = useState<string>('');
   const [otaInfo, setOtaInfo] = useState<{
     currentVersion: string;
     minSupportedVersion: string;
@@ -199,6 +200,18 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
   cashApprovalRef.current = cashApproval;
   const paidApprovalRef = useRef(paidApproval);
   paidApprovalRef.current = paidApproval;
+  const shopPlanRef = useRef(shopPlan);
+  shopPlanRef.current = shopPlan;
+  const trialExpiredRef = useRef(trialExpired);
+  trialExpiredRef.current = trialExpired;
+  const trialPrintsLeftRef = useRef(trialPrintsLeft);
+  trialPrintsLeftRef.current = trialPrintsLeft;
+  const totalPrintsLimitRef = useRef(totalPrintsLimit);
+  totalPrintsLimitRef.current = totalPrintsLimit;
+  const knownOrderStatesRef = useRef<Map<string, string>>(new Map());
+  const autoPrintedIdsRef = useRef<Set<string>>(new Set());
+  const offlinePendingPrintOrdersRef = useRef<Map<string, any>>(new Map());
+  const printingInFlightRef = useRef<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState<'all' | 'cash' | 'online'>('all');
   const [isSyncing, setIsSyncing] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -257,63 +270,239 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
     onlineAmount: 0,
   });
 
-  // Interactive Order Actions
-  const handlePrintNow = async (order: any) => {
-    if (order.paymentMethod === 'UPI_ONLINE' && order.paymentStatus !== 'PAID') {
-      alert('UPI पेमेंट अभी बाकी है! पेमेंट सफल हुए बिना प्रिंट नहीं जाएगा। (UPI Payment Pending: Printing blocked)');
-      return;
-    }
+  // Helper: pick best physical fallback printer when saved value is a fake placeholder or missing
+  const FAKE_PLACEHOLDER_PRINTERS = useRef(
+    new Set([
+      'Canon imageRUNNER 2006 (A4/Legal)',
+      'HP LaserJet Pro M128fn (A4)',
+      'Epson EcoTank L8050 Series',
+      'Canon PIXMA G3000 Series',
+      'HP Smart Tank 580',
+      'Choose a printer...',
+      'Not using this',
+    ])
+  );
 
-    if ((shopPlan === 'TRIAL' && (trialPrintsLeft <= 0 || trialExpired)) || (totalPrintsLimit < 50000 && trialPrintsLeft <= 0)) {
-      announceVoiceAlert('Plan print quota reached. Printing stopped. Please upgrade your subscription plan.');
-      alert('दुकान की प्रिंट सीमा / डेमो समाप्त हो चुका है। प्रिंटिंग रोक दी गई है। कृपया प्लान अपग्रेड करें। (Plan Quota Reached. Printing Stopped.)');
-      setIsUpgradeModalOpen(true);
-      return;
-    }
+  const pickPreferredPhysicalPrinter = useCallback(
+    (printers: string[], defaultName: string): string => {
+      if (!printers || printers.length === 0) return '';
+      const isVirtual = (n: string) => /print to pdf|xps document|onenote|^fax\b/i.test(n);
+      if (defaultName && printers.includes(defaultName) && !isVirtual(defaultName)) {
+        return defaultName;
+      }
+      const firstPhysical = printers.find((p) => !isVirtual(p));
+      if (firstPhysical) return firstPhysical;
+      if (defaultName && printers.includes(defaultName)) return defaultName;
+      return printers[0] || '';
+    },
+    []
+  );
 
-    const targetPrinter =
-      order.colorMode === 'COLOR' && planCapabilities.multiPrinter ? dashColorPrinter : dashBwPrinter;
-    const orderId = order.orderId || order.id;
-    setTodayOrders((prev) =>
-      prev.map((o) => (o.id === order.id || o.orderId === orderId ? { ...o, status: 'PRINTED' } : o))
-    );
-    if (shopPlan === 'TRIAL') {
-      setTrialPrintsLeft((prev) => {
-        const next = Math.max(0, prev - 1);
-        localStorage.setItem('agent_trial_prints', String(next));
-        return next;
-      });
-    }
-    announceVoiceAlert(`Printing ${order.customerName || 'customer file'} on ${targetPrinter}`);
-    if (desktopBridgeConnected) {
-      fetch(`${getDesktopBridgeBase()}/spool-order`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          orderId,
-          orderNumber: order.id,
-          customerName: order.customerName,
-          customerPhone: order.customerPhone,
-          grandTotal: order.grandTotal,
-          paymentMethod: order.paymentMethod,
-          bwPrinter: dashBwPrinter,
-          colorPrinter: dashColorPrinter,
-          duplexPrinter: dashDuplexPrinter,
-          a3Printer: dashA3Printer,
-          photo4x6Printer: dashPhoto4x6Printer,
-          multiPrinter: planCapabilities.multiPrinter,
-          items: order.items || [],
-        }),
-      }).catch(() => {});
-    }
+  const getDesktopBridgeBase = useCallback(() => {
     try {
-      await fetch(`/api/v1/public/agent/orders/${orderId}/status`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'PRINTED' }),
-      });
-    } catch (_) {}
-  };
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('desktop') === '1' && window.location.hostname === '127.0.0.1') {
+        return window.location.origin;
+      }
+    } catch {}
+    return 'http://127.0.0.1:41999';
+  }, []);
+
+  const activeBridgeBaseRef = useRef<string>(getDesktopBridgeBase());
+
+  const probeDesktopBridge = useCallback(async (): Promise<{
+    connected: boolean;
+    base: string;
+    printers: string[];
+    defaultPrinter: string;
+  }> => {
+    const candidates = Array.from(
+      new Set([
+        activeBridgeBaseRef.current,
+        getDesktopBridgeBase(),
+        'http://127.0.0.1:41999',
+        'http://127.0.0.1:42000',
+        'http://127.0.0.1:42001',
+        'http://127.0.0.1:42002',
+      ])
+    ).filter(Boolean);
+
+    for (const candidate of candidates) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1400);
+      try {
+        const res = await fetch(`${candidate}/health`, {
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        clearTimeout(timer);
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (data?.success) {
+          activeBridgeBaseRef.current = candidate;
+          setDesktopBridgeConnected(true);
+          const params = new URLSearchParams(window.location.search);
+          const forcedTestVer = params.get('agentVersion');
+          if (!forcedTestVer && data.version) {
+            setInstalledAgentVersion(String(data.version));
+          }
+          const names: string[] = Array.isArray(data.printers)
+            ? data.printers
+                .map((p: any) => (typeof p === 'string' ? p : p?.name))
+                .filter(Boolean)
+            : [];
+          const defName = typeof data.defaultPrinter === 'string' ? data.defaultPrinter : '';
+          setDetectedHardwarePrinters(names);
+          setDetectedDefaultPrinter(defName);
+          return { connected: true, base: candidate, printers: names, defaultPrinter: defName };
+        }
+      } catch {
+        clearTimeout(timer);
+      }
+    }
+
+    setDesktopBridgeConnected(false);
+    return { connected: false, base: '', printers: [], defaultPrinter: '' };
+  }, [getDesktopBridgeBase]);
+
+  // Interactive Order Actions
+  const handlePrintNow = useCallback(
+    async (order: any, isManual: boolean = true): Promise<boolean> => {
+      if (!order) return false;
+      if (order.paymentMethod === 'UPI_ONLINE' && order.paymentStatus !== 'PAID') {
+        if (isManual) {
+          alert('UPI पेमेंट अभी बाकी है! पेमेंट सफल हुए बिना प्रिंट नहीं जाएगा। (UPI Payment Pending: Printing blocked)');
+        }
+        return false;
+      }
+
+      const plan = shopPlanRef.current;
+      const printsLeft = trialPrintsLeftRef.current;
+      const expired = trialExpiredRef.current;
+      const limit = totalPrintsLimitRef.current;
+
+      if ((plan === 'TRIAL' && (printsLeft <= 0 || expired)) || (limit < 50000 && printsLeft <= 0)) {
+        announceVoiceAlert('Plan print quota reached. Printing stopped. Please upgrade your subscription plan.');
+        if (isManual) {
+          alert('दुकान की प्रिंट सीमा / डेमो समाप्त हो चुका है। प्रिंटिंग रोक दी गई है। कृपया प्लान अपग्रेड करें। (Plan Quota Reached. Printing Stopped.)');
+          setIsUpgradeModalOpen(true);
+        }
+        return false;
+      }
+
+      const orderId = String(order.orderId || order.id);
+      if (printingInFlightRef.current.has(orderId)) return false;
+      printingInFlightRef.current.add(orderId);
+
+      try {
+        // Resolve simulated demo orders locally
+        if (orderId.startsWith('sim-')) {
+          setTodayOrders((prev) =>
+            prev.map((o) => (o.id === order.id || o.orderId === orderId ? { ...o, status: 'PRINTED' } : o))
+          );
+          return true;
+        }
+
+        // Probe native Windows spooler bridge so even early clicks or non-default ports connect cleanly
+        const bridge = await probeDesktopBridge();
+        if (!bridge.connected || !bridge.base) {
+          if (!isManual) {
+            offlinePendingPrintOrdersRef.current.set(orderId, order);
+          } else {
+            alert(
+              'Windows Print Bridge (Desktop Software) अभी चालू नहीं है!\n\n' +
+                'कृपया अपने PC पर PrintHub Pro Desktop Software चालू करें (या ऊपर "Download PC Setup" से इंस्टॉल करें) ताकि फाइल सीधे प्रिंटर पर जाए।'
+            );
+          }
+          return false;
+        }
+
+        offlinePendingPrintOrdersRef.current.delete(orderId);
+
+        const resolvedBw =
+          bridge.printers.length > 0 && !bridge.printers.includes(dashBwPrinter)
+            ? pickPreferredPhysicalPrinter(bridge.printers, bridge.defaultPrinter)
+            : dashBwPrinter;
+        const resolvedColor =
+          bridge.printers.length > 0 && !bridge.printers.includes(dashColorPrinter)
+            ? resolvedBw
+            : dashColorPrinter;
+
+        const targetPrinter =
+          order.colorMode === 'COLOR' && planCapabilities.multiPrinter ? resolvedColor : resolvedBw;
+
+        const spoolRes = await fetch(`${bridge.base}/spool-order`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            orderId,
+            orderNumber: order.id,
+            customerName: order.customerName,
+            customerPhone: order.customerPhone,
+            grandTotal: order.grandTotal,
+            paymentMethod: order.paymentMethod,
+            bwPrinter: resolvedBw,
+            colorPrinter: resolvedColor,
+            duplexPrinter: dashDuplexPrinter,
+            a3Printer: dashA3Printer,
+            photo4x6Printer: dashPhoto4x6Printer,
+            multiPrinter: planCapabilities.multiPrinter,
+            items: order.items || [],
+          }),
+        });
+
+        const spoolJson = await spoolRes.json().catch(() => null);
+        if (!spoolRes.ok || !spoolJson?.success) {
+          const errMsg = spoolJson?.error || `Windows Spooler returned HTTP ${spoolRes.status}`;
+          if (isManual) {
+            alert(`प्रिंट फेल हुआ (Print Failed): ${errMsg}`);
+          }
+          return false;
+        }
+
+        const usedPrinter = spoolJson.printerUsed || targetPrinter || bridge.defaultPrinter || 'Windows Printer';
+        setTodayOrders((prev) =>
+          prev.map((o) => (o.id === order.id || o.orderId === orderId ? { ...o, status: 'PRINTED' } : o))
+        );
+        if (plan === 'TRIAL') {
+          setTrialPrintsLeft((prev) => {
+            const next = Math.max(0, prev - 1);
+            localStorage.setItem('agent_trial_prints', String(next));
+            return next;
+          });
+        }
+        announceVoiceAlert(`Printing ${order.customerName || 'customer file'} on ${usedPrinter}`);
+
+        await fetch(`/api/v1/public/agent/orders/${orderId}/status`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: 'PRINTED' }),
+        }).catch(() => {});
+
+        return true;
+      } catch (err: any) {
+        if (isManual) {
+          alert(`प्रिंट स्पूल करने में समस्या आई: ${err?.message || 'Bridge communication error'}`);
+        }
+        return false;
+      } finally {
+        printingInFlightRef.current.delete(orderId);
+      }
+    },
+    [
+      probeDesktopBridge,
+      pickPreferredPhysicalPrinter,
+      dashBwPrinter,
+      dashColorPrinter,
+      dashDuplexPrinter,
+      dashA3Printer,
+      dashPhoto4x6Printer,
+      planCapabilities.multiPrinter,
+    ]
+  );
+
+  const latestHandlePrintNowRef = useRef(handlePrintNow);
+  latestHandlePrintNowRef.current = handlePrintNow;
 
   const handleCancelOrder = async (orderId: string) => {
     setTodayOrders((prev) => prev.filter((o) => o.id !== orderId && o.orderId !== orderId));
@@ -328,15 +517,25 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
   };
 
   const handleApproveCash = async (orderId: string) => {
+    const matchedOrder = todayOrders.find((o) => o.id === orderId || o.orderId === orderId);
+    let targetStatus = matchedOrder?.status === 'PRINTED' ? 'PRINTED' : 'QUEUED';
+
+    if (matchedOrder && matchedOrder.status === 'QUEUED') {
+      const printedOk = await latestHandlePrintNowRef.current({ ...matchedOrder, paymentStatus: 'PAID' }, true);
+      if (printedOk) {
+        targetStatus = 'PRINTED';
+      }
+    }
+
     setTodayOrders((prev) =>
-      prev.map((o) => (o.id === orderId || o.orderId === orderId ? { ...o, paymentStatus: 'PAID', status: 'PRINTED' } : o))
+      prev.map((o) => (o.id === orderId || o.orderId === orderId ? { ...o, paymentStatus: 'PAID', status: targetStatus } : o))
     );
-    announceVoiceAlert(`Cash payment approved. Job printed.`);
+    announceVoiceAlert(targetStatus === 'PRINTED' ? 'Cash payment approved. Job printed.' : 'Cash payment approved.');
     try {
       await fetch(`/api/v1/public/agent/orders/${orderId}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paymentStatus: 'PAID', status: 'PRINTED' }),
+        body: JSON.stringify({ paymentStatus: 'PAID', status: targetStatus }),
       });
     } catch (_) {}
   };
@@ -468,24 +667,56 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
           pages += o.pageCount || 1;
         });
 
-        if (totalOrders > prevOrderCountRef.current && hasLoadedOrdersRef.current) {
-          const latest = formatted[0];
-          announceVoiceAlert(`New QR print order received. Token ${latest?.pickupCode || ''}, ${latest?.pageCount || 1} pages from ${latest?.customerName || 'Customer'}`);
+        const isFirstSnapshot = !hasLoadedOrdersRef.current;
+        const ordersToAnnounce: any[] = [];
+        const ordersToAutoPrint: any[] = [];
 
-          // Automatic Spooling / Zero-Click Printing based on Counter Approval settings
-          if (latest && latest.status === 'QUEUED') {
-            if ((shopPlan === 'TRIAL' && (trialPrintsLeft <= 0 || trialExpired)) || (totalPrintsLimit < 50000 && trialPrintsLeft <= 0)) {
-              // Block auto-print when trial or quota limit is reached!
-              return;
-            }
-            const isCash = latest.paymentMethod === 'CASH' || latest.paymentMethod === 'COUNTER_CASH';
-            const shouldAutoPrint = (!isCash && !paidApprovalRef.current && latest.paymentStatus === 'PAID') ||
-                                    (isCash && !cashApprovalRef.current);
-            if (shouldAutoPrint) {
-              handlePrintNow(latest);
+        formatted.forEach((o: any) => {
+          const oid = String(o.orderId || o.id);
+          const sig = `${o.status}|${o.paymentStatus}`;
+          const prevSig = knownOrderStatesRef.current.get(oid);
+
+          const isCash = o.paymentMethod === 'CASH' || o.paymentMethod === 'COUNTER_CASH';
+          const shouldAutoPrint =
+            o.status === 'QUEUED' &&
+            ((!isCash && !paidApprovalRef.current && o.paymentStatus === 'PAID') ||
+              (isCash && !cashApprovalRef.current));
+
+          if (!isFirstSnapshot) {
+            if (!prevSig) {
+              ordersToAnnounce.push(o);
+              if (shouldAutoPrint && !autoPrintedIdsRef.current.has(oid)) {
+                ordersToAutoPrint.push(o);
+              }
+            } else if (prevSig !== sig && shouldAutoPrint && !autoPrintedIdsRef.current.has(oid)) {
+              ordersToAnnounce.push(o);
+              ordersToAutoPrint.push(o);
             }
           }
+
+          knownOrderStatesRef.current.set(oid, sig);
+        });
+
+        if (ordersToAnnounce.length > 0) {
+          const latest = ordersToAnnounce[0];
+          announceVoiceAlert(
+            `New QR print order received. Token ${latest?.pickupCode || ''}, ${latest?.pageCount || 1} pages from ${latest?.customerName || 'Customer'}`
+          );
         }
+
+        if (ordersToAutoPrint.length > 0) {
+          const quotaBlocked =
+            (shopPlanRef.current === 'TRIAL' && (trialPrintsLeftRef.current <= 0 || trialExpiredRef.current)) ||
+            (totalPrintsLimitRef.current < 50000 && trialPrintsLeftRef.current <= 0);
+          if (!quotaBlocked) {
+            ordersToAutoPrint.forEach((o: any) => {
+              const oid = String(o.orderId || o.id);
+              autoPrintedIdsRef.current.add(oid);
+              latestHandlePrintNowRef.current(o, false);
+            });
+          }
+        }
+
         hasLoadedOrdersRef.current = true;
         prevOrderCountRef.current = totalOrders;
 
@@ -549,47 +780,54 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
     } catch {}
   }, [getResolvedShopCode]);
 
-  const getDesktopBridgeBase = () => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('desktop') === '1' && window.location.hostname === '127.0.0.1') {
-        return window.location.origin;
-      }
-    } catch {}
-    return 'http://127.0.0.1:41999';
-  };
-
   // Detect native Windows Desktop Software Bridge (127.0.0.1:41999 or native desktop origin)
   const checkDesktopBridge = useCallback(async () => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1400);
-    try {
-      const res = await fetch(`${getDesktopBridgeBase()}/health`, {
-        signal: controller.signal,
-        cache: 'no-store',
-      });
-      if (!res.ok) throw new Error('Bridge offline');
-      const data = await res.json();
-      if (data?.success) {
-        setDesktopBridgeConnected(true);
-        const params = new URLSearchParams(window.location.search);
-        const forcedTestVer = params.get('agentVersion');
-        if (!forcedTestVer && data.version) {
-          setInstalledAgentVersion(String(data.version));
-        }
-        if (Array.isArray(data.printers) && data.printers.length > 0) {
-          const names = data.printers
-            .map((p: any) => (typeof p === 'string' ? p : p?.name))
-            .filter(Boolean);
-          setDetectedHardwarePrinters(names);
-        }
-      }
-    } catch {
-      setDesktopBridgeConnected(false);
-    } finally {
-      clearTimeout(timer);
+    await probeDesktopBridge();
+  }, [probeDesktopBridge]);
+
+  // Auto-heal placeholder / uninstalled printer names whenever live Windows printers load
+  useEffect(() => {
+    if (detectedHardwarePrinters.length === 0) return;
+    const preferred = pickPreferredPhysicalPrinter(detectedHardwarePrinters, detectedDefaultPrinter);
+    if (!preferred) return;
+
+    if (!detectedHardwarePrinters.includes(dashBwPrinter)) {
+      setDashBwPrinter(preferred);
+      localStorage.setItem('agent_dash_bw_printer', preferred);
     }
-  }, []);
+    if (!detectedHardwarePrinters.includes(wizardBwPrinter)) {
+      setWizardBwPrinter(preferred);
+    }
+    if (!detectedHardwarePrinters.includes(dashColorPrinter)) {
+      const preferredColor =
+        detectedHardwarePrinters.find((p) => /epson|pixma|smart tank|color|ink|g\d{4}|l\d{4}/i.test(p)) || preferred;
+      setDashColorPrinter(preferredColor);
+      localStorage.setItem('agent_dash_color_printer', preferredColor);
+    }
+    if (!detectedHardwarePrinters.includes(wizardColorPrinter)) {
+      const preferredColor =
+        detectedHardwarePrinters.find((p) => /epson|pixma|smart tank|color|ink|g\d{4}|l\d{4}/i.test(p)) || preferred;
+      setWizardColorPrinter(preferredColor);
+    }
+  }, [
+    detectedHardwarePrinters,
+    detectedDefaultPrinter,
+    dashBwPrinter,
+    dashColorPrinter,
+    wizardBwPrinter,
+    wizardColorPrinter,
+    pickPreferredPhysicalPrinter,
+  ]);
+
+  // When Desktop Bridge transitions online, automatically dispatch any queued orders that waited for bridge
+  useEffect(() => {
+    if (!desktopBridgeConnected || offlinePendingPrintOrdersRef.current.size === 0) return;
+    const pending = Array.from(offlinePendingPrintOrdersRef.current.values());
+    offlinePendingPrintOrdersRef.current.clear();
+    pending.forEach((order) => {
+      latestHandlePrintNowRef.current(order, false);
+    });
+  }, [desktopBridgeConnected]);
 
   // Poll Cloud OTA Release API & Compare Versions
   const checkForSoftwareUpdates = useCallback(async (manual = false) => {
@@ -702,11 +940,11 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
               paidApprovalRef.current = json.data.paidApproval;
               localStorage.setItem('agent_paid_approval', String(json.data.paidApproval));
             }
-            if (json.data.bwPrinter) {
+            if (json.data.bwPrinter && !FAKE_PLACEHOLDER_PRINTERS.current.has(json.data.bwPrinter)) {
               setDashBwPrinter(json.data.bwPrinter);
               localStorage.setItem('agent_dash_bw_printer', json.data.bwPrinter);
             }
-            if (json.data.colorPrinter) {
+            if (json.data.colorPrinter && !FAKE_PLACEHOLDER_PRINTERS.current.has(json.data.colorPrinter)) {
               setDashColorPrinter(json.data.colorPrinter);
               localStorage.setItem('agent_dash_color_printer', json.data.colorPrinter);
             }
@@ -978,36 +1216,40 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
       return;
     }
     setTestPrintActive(printerName);
-    setTestPrintMessage(`Sending hardware test page to "${printerName}" via Windows Spooler...`);
-    if (desktopBridgeConnected) {
-      try {
-        const res = await fetch(`${getDesktopBridgeBase()}/print`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            printerName,
-            title: `PrintHub Pro Test Slip (${shopCode})`,
-            bodyText: `PrintHub Pro PC Agent ${installedAgentVersion}\nShop: ${shopName} (${shopCode})\nPrinter: ${printerName}\nStatus: Hardware Spool Verified`,
-          }),
-        });
-        const data = await res.json();
-        if (data?.success) {
-          setTestPrintMessage(`✓ Native hardware test slip spooled to "${printerName}"`);
-          setTimeout(() => {
-            setTestPrintActive(null);
-            setTestPrintMessage(null);
-          }, 3500);
-          return;
-        }
-      } catch {}
+    setTestPrintMessage(`Sending test page to "${printerName}" via Windows Spooler...`);
+    try {
+      const bridge = await probeDesktopBridge();
+      if (!bridge.connected || !bridge.base) {
+        setTestPrintMessage(`⚠️ Windows Print Bridge offline! Launch PrintHub Pro Desktop Software to print.`);
+        setTimeout(() => {
+          setTestPrintActive(null);
+          setTestPrintMessage(null);
+        }, 4500);
+        return;
+      }
+
+      const res = await fetch(`${bridge.base}/print`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          printerName,
+          title: `PrintHub Pro Test Slip (${shopCode || 'SHOP'})`,
+          bodyText: `PrintHub Pro PC Agent ${installedAgentVersion}\nShop: ${shopName} (${shopCode})\nSelected Printer: ${printerName}\nStatus: Hardware Spool Verified`,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (data?.success) {
+        setTestPrintMessage(`✓ Test page spooled to "${data.printerUsed || printerName}"`);
+      } else {
+        setTestPrintMessage(`✗ Test print failed: ${data?.error || 'Printer unavailable or offline'}`);
+      }
+    } catch (err: any) {
+      setTestPrintMessage(`✗ Could not connect to Windows Spooler (${err?.message || 'Error'})`);
     }
     setTimeout(() => {
-      setTestPrintMessage(`✓ Test page dispatched successfully to "${printerName}"`);
-      setTimeout(() => {
-        setTestPrintActive(null);
-        setTestPrintMessage(null);
-      }, 3500);
-    }, 1500);
+      setTestPrintActive(null);
+      setTestPrintMessage(null);
+    }, 4500);
   };
 
   const handleSavePrinters = () => {
@@ -1580,17 +1822,22 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
                     >
                       <option value="Choose a printer...">Choose a printer...</option>
                       {detectedHardwarePrinters.map((p) => (
-                        <option key={`hw-bw-${p}`} value={p}>{p} (Detected)</option>
+                        <option key={`hw-bw-${p}`} value={p}>
+                          {p === detectedDefaultPrinter ? `${p} (Windows Default)` : p}
+                        </option>
                       ))}
-                      {!detectedHardwarePrinters.includes('Canon imageRUNNER 2006 (A4/Legal)') && (
-                        <option value="Canon imageRUNNER 2006 (A4/Legal)">Canon imageRUNNER 2006 (A4/Legal)</option>
+                      {detectedHardwarePrinters.length === 0 && (
+                        <>
+                          <option value="Canon imageRUNNER 2006 (A4/Legal)">Canon imageRUNNER 2006 (A4/Legal)</option>
+                          <option value="HP LaserJet Pro M128fn (A4)">HP LaserJet Pro M128fn (A4)</option>
+                          <option value="Microsoft Print to PDF">Microsoft Print to PDF</option>
+                        </>
                       )}
-                      {!detectedHardwarePrinters.includes('HP LaserJet Pro M128fn (A4)') && (
-                        <option value="HP LaserJet Pro M128fn (A4)">HP LaserJet Pro M128fn (A4)</option>
-                      )}
-                      {!detectedHardwarePrinters.includes('Microsoft Print to PDF') && (
-                        <option value="Microsoft Print to PDF">Microsoft Print to PDF</option>
-                      )}
+                      {dashBwPrinter !== 'Choose a printer...' &&
+                        detectedHardwarePrinters.length > 0 &&
+                        !detectedHardwarePrinters.includes(dashBwPrinter) && (
+                          <option value={dashBwPrinter}>{dashBwPrinter}</option>
+                        )}
                     </select>
                     <button
                       onClick={() => handleTestPrint(dashBwPrinter)}
@@ -1659,17 +1906,22 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
                     >
                       <option value="Choose a printer...">Choose a printer...</option>
                       {detectedHardwarePrinters.map((p) => (
-                        <option key={`hw-col-${p}`} value={p}>{p} (Detected)</option>
+                        <option key={`hw-col-${p}`} value={p}>
+                          {p === detectedDefaultPrinter ? `${p} (Windows Default)` : p}
+                        </option>
                       ))}
-                      {!detectedHardwarePrinters.includes('Epson EcoTank L8050 Series') && (
-                        <option value="Epson EcoTank L8050 Series">Epson EcoTank L8050 Series</option>
+                      {detectedHardwarePrinters.length === 0 && (
+                        <>
+                          <option value="Epson EcoTank L8050 Series">Epson EcoTank L8050 Series</option>
+                          <option value="Canon PIXMA G3000 Series">Canon PIXMA G3000 Series</option>
+                          <option value="HP Smart Tank 580">HP Smart Tank 580</option>
+                        </>
                       )}
-                      {!detectedHardwarePrinters.includes('Canon PIXMA G3000 Series') && (
-                        <option value="Canon PIXMA G3000 Series">Canon PIXMA G3000 Series</option>
-                      )}
-                      {!detectedHardwarePrinters.includes('HP Smart Tank 580') && (
-                        <option value="HP Smart Tank 580">HP Smart Tank 580</option>
-                      )}
+                      {dashColorPrinter !== 'Choose a printer...' &&
+                        detectedHardwarePrinters.length > 0 &&
+                        !detectedHardwarePrinters.includes(dashColorPrinter) && (
+                          <option value={dashColorPrinter}>{dashColorPrinter}</option>
+                        )}
                     </select>
                     <button
                       type="button"
@@ -2509,16 +2761,16 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
                       >
                         <option value="Choose a printer...">Choose a printer...</option>
                         {detectedHardwarePrinters.map((p) => (
-                          <option key={`wiz-bw-${p}`} value={p}>{p} (Detected)</option>
+                          <option key={`wiz-bw-${p}`} value={p}>
+                            {p === detectedDefaultPrinter ? `${p} (Windows Default)` : p}
+                          </option>
                         ))}
-                        {!detectedHardwarePrinters.includes('Canon imageRUNNER 2006 (A4/Legal)') && (
-                          <option value="Canon imageRUNNER 2006 (A4/Legal)">Canon imageRUNNER 2006 (A4/Legal)</option>
-                        )}
-                        {!detectedHardwarePrinters.includes('HP LaserJet Pro M128fn (A4)') && (
-                          <option value="HP LaserJet Pro M128fn (A4)">HP LaserJet Pro M128fn (A4)</option>
-                        )}
-                        {!detectedHardwarePrinters.includes('Microsoft Print to PDF') && (
-                          <option value="Microsoft Print to PDF">Microsoft Print to PDF</option>
+                        {detectedHardwarePrinters.length === 0 && (
+                          <>
+                            <option value="Canon imageRUNNER 2006 (A4/Legal)">Canon imageRUNNER 2006 (A4/Legal)</option>
+                            <option value="HP LaserJet Pro M128fn (A4)">HP LaserJet Pro M128fn (A4)</option>
+                            <option value="Microsoft Print to PDF">Microsoft Print to PDF</option>
+                          </>
                         )}
                       </select>
                       <div className="flex items-center space-x-1.5 shrink-0 text-xs font-bold text-emerald-600">
@@ -2554,16 +2806,16 @@ export const StandalonePrintAgentView: React.FC<StandalonePrintAgentViewProps> =
                       >
                         <option value="Choose a printer...">Choose a printer...</option>
                         {detectedHardwarePrinters.map((p) => (
-                          <option key={`wiz-col-${p}`} value={p}>{p} (Detected)</option>
+                          <option key={`wiz-col-${p}`} value={p}>
+                            {p === detectedDefaultPrinter ? `${p} (Windows Default)` : p}
+                          </option>
                         ))}
-                        {!detectedHardwarePrinters.includes('Epson EcoTank L8050 Series') && (
-                          <option value="Epson EcoTank L8050 Series">Epson EcoTank L8050 Series (6-Color)</option>
-                        )}
-                        {!detectedHardwarePrinters.includes('Canon PIXMA G3000 Series') && (
-                          <option value="Canon PIXMA G3000 Series">Canon PIXMA G3000 Series</option>
-                        )}
-                        {!detectedHardwarePrinters.includes('HP Smart Tank 580') && (
-                          <option value="HP Smart Tank 580">HP Smart Tank 580</option>
+                        {detectedHardwarePrinters.length === 0 && (
+                          <>
+                            <option value="Epson EcoTank L8050 Series">Epson EcoTank L8050 Series (6-Color)</option>
+                            <option value="Canon PIXMA G3000 Series">Canon PIXMA G3000 Series</option>
+                            <option value="HP Smart Tank 580">HP Smart Tank 580</option>
+                          </>
                         )}
                       </select>
                       <div className="flex items-center space-x-1.5 shrink-0 text-xs font-bold text-emerald-600">
